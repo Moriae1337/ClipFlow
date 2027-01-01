@@ -40,27 +40,3 @@ def make_movie(path, color=(60, 180, 230)):
             image[60:110, i * 2 : i * 2 + 50] = color
             stream.mux(track.encode(av.VideoFrame.from_ndarray(image, format="rgb24")))
         stream.mux(track.encode())
-
-
-def make_plan(tmp_path):
-    from clipflow.core.contracts.project import ProjectPlan
-
-    plan = ProjectPlan(width=160, height=90, fps=24, edit=dict(
-        music_path="media.mp4", music_start=0.25, music_end=1.75,
-        clips=[dict(asset_path="media.mp4", source_start=i / 2, source_end=(i + 1) / 2,
-                    timeline_start=0.25 + i / 2, timeline_end=0.75 + i / 2) for i in range(3)],
-        dialogue_overlays=[dict(asset_path="media.mp4", source_start=0, source_end=0.2, timeline_start=0.75)],
-    ))
-    (tmp_path / "project.json").write_text(plan.model_dump_json())
-    return plan
-
-
-def make_media(tmp_path):
-    import subprocess
-
-    subprocess.run([
-        "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-        "color=black:s=160x90:r=24:d=2,drawbox=color=white:t=fill:enable='gte(t,1)'",
-        "-f", "lavfi", "-i", "sine=f=880:d=2,volume=0:enable='lt(t,1)'",
-        "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac", str(tmp_path / "media.mp4"),
-    ], check=True)

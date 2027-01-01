@@ -1,1 +1,1 @@
-"""The side panels of the Live window."""
+"""Panels that cover the picture: Library, Projects, Settings and help."""

@@ -1,1 +1,1 @@
-"""Turn plans and layers into video frames: grading, compositing, interpolation and FFmpeg."""
+"""Read and measure footage, retime and reframe it, and enlarge it."""

@@ -5,11 +5,13 @@ description: Create, revise or apply a reusable editing style. Use when the user
 
 # Reusable editing styles
 
-A style is `style.md` + reference video (and optional `.mp4` preview) in the shared library, pointing to effects/sounds by reference. `tool.action` means `tool(action="action", options={...})`.
+Use MCP to find Library media and review the cut. In Python, `import clipflow as cf` and use `ws = cf.open_workspace()` for measurements.
+
+A style is a `style.md` file in the shared library with links to effects and sounds. A reference video and an MP4 preview are optional. `tool.action` means `tool(action="action", options={...})`.
 
 ## Apply
 
-- Find `styles/<name>/style.md` under `clipflow.core.paths.library_root()`. Read it and watch the reference before picking shots.
+- Open the workspace first. If `cf.library.root()` returns a folder, find `styles/<name>/style.md` there. Read it and watch the reference if available before picking shots.
 - Never copy reference assets into the edit (footage, music, SFX, logo, literal words). If `style.md` disagrees with the reference, follow the reference and tell the user (unless `style.md` marks an intentional change).
 - Brief wins over style; music sets pace. Pick strength inside the range by hit intensity, compare to the reference, and keep the user's subject recognizable.
 - Start from each trait's `Call` and adjust its values to the new footage. Do not rewrite it as a script.
@@ -54,12 +56,13 @@ If the answer names a trait missing from your notes, find it in the reference an
 
 ### Match the traits to ClipFlow
 
-- Effects, joins, assets and overlays: `edit_visuals.catalog` (compare with `clipflow.sdk.audition`).
-- Color: measure with `clipflow.agent.media_tools.analyze_color(ws, video, timestamps)` and grade in the edit script.
+- Effects and joins: `cf.fx` and saved effects, listed by `cf.effect_index()`. See [effects](../clipflow-picture/SKILL.md#5-effects).
+- Assets and overlays: `edit_visuals.catalog`.
+- Color: measure with `cf.analyze_color(ws, video, timestamps)` and grade in the edit script.
 - Sounds: `prepare_audio.search`.
-- Titles, animated graphics and 3D: `edit_visuals.catalog` with `types=["overlay"]`, else [motion design](../clipflow-motion-design/SKILL.md) (built-in text, HyperFrames or Blender).
-- Speed, freeze, reverse, interpolation, crop and camera: clip fields of `edit_visuals.render`, see [many shots in one call](../clipflow-picture/SKILL.md#many-shots-in-one-call).
-- Write custom code (`pixel_code` / Python VFX) only for what is missing. Never drop a trait just because no preset fits.
+- For titles, animation and 3D, try `edit_visuals.catalog` with `types=["overlay"]`. To create graphics, follow [motion design](../clipflow-motion-design/SKILL.md).
+- Speed, freeze, reverse, interpolation and crop: clip fields of `edit_visuals.prepare_video`, see [many shots in one call](../clipflow-picture/SKILL.md#many-shots-in-one-call).
+- Write a function in the form of `fx` for what is missing. Never drop a trait just because no ready effect fits.
 
 ### Check the text against the reference
 
@@ -79,7 +82,7 @@ Write `style.md` for an editor who has never seen the reference and works with o
 
 ```markdown
 # <name>
-<one plain sentence: what the viewer feels — required by save_style>
+<one plain sentence: what the viewer feels>
 <2–3 lines: what they see and hear>
 Made from: <reference files, or "user description">
 Approved: <yes / open items / untested on footage>
@@ -89,8 +92,8 @@ Approved: <yes / open items / untested on footage>
 Looks: <stages; for a join: every change from last frames of old shot to first calm frame of new one>
 When: <fits / does not belong>
 Strength: <range + what moves it>
-Effect: `custom:<id>`
-Call: <the clip fields or action that makes it, as JSON that ran, with the values to change named>
+Effect: `python:<revision>`, or the `fx` calls with their values
+Call: <the clip fields as JSON or the lines of Python that make it, as they ran, with the values to change named>
 
 ## Motion
 <camera and speed as ranges, slow motion, reverse, smooth or stepped; no subject-specific motion>
@@ -109,10 +112,15 @@ Call: <the clip fields or action that makes it, as JSON that ran, with the value
 - **Words first.** Rebuildable from `Looks`, `When` and `Strength` alone. `Call` saves the next editor from writing it again.
 - **Ranges, not single numbers** (include fps/units; mark guesses from a single reference).
 - **Only what fits any footage.** Exclude one-edit shots, timings, masks, shot lengths, raw pixel coordinates and output frame shape (the song sets shot lengths). Keep reusable layout patterns (e.g., centered bottom captions).
-- **References, not copies (backticks only).** Save effects via `clipflow.picture.effects.custom_recipes.save_custom` (`custom:<id>`) or `CustomVFXLibrary(".").save` from `clipflow.sdk` (`python:<revision>`: one file with `render(frame, context, params)` for any video). Built-ins use catalog IDs. Sounds/graphics use `shared:`; publish `project:` files with `personal=true` first. Name fonts with source and license.
+- **References.** Use backticks around IDs. Save your own effect with `cf.library.CustomVFXLibrary().save` and name it as `python:<revision>`. For graphics, use the [Library offer](../clipflow-editing/references/python.md#reuse-in-the-library). Copy a sound to the shared Library once the user agrees. Reference only approved `shared:` IDs. Name fonts with source and license.
 
-Call `clipflow.sdk.save_style(".", name=name, style=style)` with optional `reference` and optional `.mp4` `preview`. It auto-publishes referenced project `custom:`/`python:` effects to the shared library and rejects references other projects cannot find. Omit `reference` when sharing someone else's video. Read code in a style someone else made and ask before running it.
+Styles bypass the component offer. Ask for approval to share the style and its effects, then:
+
+1. Run `cf.library.CustomVFXLibrary().publish(slug, revision=revision)` for each `python:` effect and check that every `shared:` file exists.
+2. Copy `style.md` to `styles/<name>/` in `cf.library.root()`, with optional `reference` and `preview.mp4`. Omit `reference` for someone else's video.
+
+Read code in a style someone else made and ask before running it.
 
 ## Revise
 
-Change only the traits the user names. Save with `replace=true` (keeps previous version and `reference`). Re-render `preview` or it is dropped as outdated.
+Change only the traits the user names. Copy the old folder to `styles/.previous/<name>-<date>` first. Keep `reference`. Re-render `preview` or delete it as outdated.

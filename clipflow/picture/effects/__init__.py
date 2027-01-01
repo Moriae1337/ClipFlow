@@ -1,1 +1,1 @@
-"""Visual effects, saved recipes, search and masks."""
+"""Ten basic effects, effects across frames and the user's saved effects."""

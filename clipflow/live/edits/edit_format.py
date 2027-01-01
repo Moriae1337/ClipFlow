@@ -21,10 +21,11 @@ RATES = (24, 25, 30, 48, 60)
 _ROW = dict(kind="choice", health="ready", state="ready", environment="",
             note="For this edit, from the next version on. Also under the picture.")
 REFRAME = ("Reframe every shot so the main subject stays large and visible, move titles and overlays into the new "
-           "frame, set the project's width and height, check a frame of every shot, then render.")
+           "frame, render at the new width and height, then check a frame of every shot.")
 
 
 def text(size: Size) -> str:
+    """Write a size as `1920x1080`."""
     return f"{size[0]}\u00d7{size[1]}"
 
 
@@ -47,7 +48,7 @@ def offers(size: Size) -> list[list[tuple[Size, str]]]:
     return [same, [(shape, name) for shape, name in _SHAPES if not same_shape(size, shape)]]
 
 
-def check(size) -> Size:
+def check(size: Any) -> Size:
     """Return a usable (width, height) or raise ValueError."""
     if (not isinstance(size, (list, tuple)) or len(size) != 2
             or any(type(side) is not int or side % 2 or not _MIN_SIDE <= side <= _MAX_SIDE for side in size)):
@@ -68,7 +69,8 @@ def parse(typed: str) -> Size:
     return width, height
 
 
-def check_rate(rate) -> int:
+def check_rate(rate: Any) -> int:
+    """Return a whole frame rate, or raise ValueError with a user-facing reason."""
     if type(rate) is not int or not 1 <= rate <= _MAX_FPS:
         raise ValueError(f"Give the frame rate as a whole number from 1 to {_MAX_FPS}.")
     return rate
@@ -106,7 +108,7 @@ def rate_setting(rate: Optional[int], now: Optional[int]) -> dict:
     if rate and now and rate != now:
         used = f"{now} \u2192 {rate}"
     return dict(_ROW, key="fps", label="Frames per second", used=used, chosen=str(rate or ""),
-                purpose="Effects and markers keep their moments. A higher rate won't smooth out the footage itself.",
+                purpose="A higher rate won't smooth out the footage itself.",
                 options=[("", first), *((str(value), str(value)) for value in RATES)],
                 hint=f"Pick one or type a whole number from 1 to {_MAX_FPS}.")
 
@@ -129,12 +131,11 @@ def setting(size: Optional[Size], now: Optional[Size]) -> dict:
                 hint="Pick one or type a size, such as 1280x536.")
 
 
-def choose(folder: Path, size: Size, now: Size, session: Optional[str] = None, info: Optional[dict] = None) -> bool:
+def choose(folder: Path, size: Size, now: Size, session: Optional[str] = None) -> bool:
     """Record the user's size. Another shape also leaves the agent a note, because every shot needs new framing.
 
     Args:
         now: Size of the newest version.
-        info: Navigation of the newest version, which anchors the note.
 
     Returns:
         Whether the agent has to reframe the edit.
@@ -145,20 +146,17 @@ def choose(folder: Path, size: Size, now: Size, session: Optional[str] = None, i
     if reframe:
         key = live_feedback.add(folder, next(reversed(session_files(folder, session))),
                                 f"Change the format to {text(size)}. The old framing does not fit. {REFRAME}",
-                                0, 0, 0.0, 0.0, info or {}, session=session)
+                                0, 0, 0.0, 0.0, session=session)
     live_projects.change(folder, session, size=list(size), size_note=key)
     return reframe
 
 
-def record(folder: Path, size: Optional[Size] = None, rate: Optional[int] = None) -> None:
-    """Keep what the user named to the agent, or picked before the first version. None leaves a field as it is."""
+def record(folder: Path, size: Size) -> None:
+    """Keep the size picked before the first version."""
     if folder.is_dir():
         session = current_session(folder)
-        picked: dict[str, Any] = dict(fps=rate) if rate else {}
-        if size:
-            _withdraw(folder, session)
-            picked.update(size=list(size), size_note=None)
-        _store(folder, session, picked)
+        _withdraw(folder, session)
+        _store(folder, session, dict(size=list(size), size_note=None))
 
 
 def choose_rate(folder: Path, rate: Optional[int], session: Optional[str] = None) -> None:

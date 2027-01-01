@@ -1,20 +1,16 @@
-"""Preflight, render and deliver scripted projects using the user's Live preferences."""
+"""Choose the frame format of an edit and deliver its finished video."""
 
-from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import re
 from fractions import Fraction
-from typing import Literal, Optional
+from pathlib import Path, PureWindowsPath
+from typing import Any, Literal, Optional
 
-from clipflow.core.contracts.plan import TimelineClip
-from clipflow.core.contracts.project import ProjectPlan, ReviewPolicy
-from clipflow.core.contracts.sound.audio_timeline import AudioLock
-from clipflow.core.plans import load_project_plan
 from clipflow.core.workspace import Workspace
 from clipflow.live.edits import edit_format
 from clipflow.live.review.journal import project_folder
 from clipflow.picture.rendering.stream_info import probe_stream, shown_size
 from clipflow.setup import settings
-
-_PROBED = 8  # Files with the most screen time that decide the footage's format.
 
 
 def _chosen(key: str) -> Optional[str]:
@@ -22,192 +18,91 @@ def _chosen(key: str) -> Optional[str]:
     return settings.chosen(key, settings.current(key)) or None
 
 
-def summary() -> dict[str, int]:
-    """Return the saved encoding quality when set."""
+def saved_quality() -> Optional[int]:
+    """Return the export quality saved in Settings, if any."""
     value = _chosen("CLIPFLOW_VIDEO_CRF")
-    return {} if value is None else {"crf": int(value)}
+    return None if value is None else int(value)
 
 
-def footage_format(workspace: Workspace, clips: list[TimelineClip]) -> dict[str, int]:
-    """Use the dominant footage format and the saved defaults for new edits.
+def frame_format(workspace: Workspace, video: str) -> dict[str, int]:
+    """Return the `width`, `height` and `fps` to render an edit of this footage at.
 
-    Returns:
-        `width`, `height` and `fps`, or an empty dict when no file can be read.
+    What the user picked for the edit in Live comes first, then the saved defaults, then the main video itself.
     """
-    seconds: dict[str, float] = {}
-    for clip in clips:
-        path = clip.asset_path
-        seconds[path] = seconds.get(path, 0) + clip.timeline_end - clip.timeline_start
-
-    def read(path):
-        try:
-            stream = probe_stream(workspace.video(path, allow_generated=True))
-            size = edit_format.fit(shown_size(stream), settings.FULL_HD, enlarge=False)
-            return *size, min(settings.AUTO_FPS, max(1, round(Fraction(stream["avg_frame_rate"]))))
-        except Exception:  # An unreadable file is reported by the render itself.
-            return None
-
-    longest = sorted(seconds, key=seconds.__getitem__, reverse=True)[:_PROBED]
-    shares: dict[tuple, float] = {}
-    with ThreadPoolExecutor(4) as pool:
-        for path, found in zip(longest, pool.map(read, longest)):
-            if found:
-                shares[found] = shares.get(found, 0) + seconds[path]
-    if not shares:
-        return {}
-    largest: tuple = max(shares, key=shares.__getitem__)
-    width, height, fps = largest
-    if resolution := _chosen("CLIPFLOW_RESOLUTION"):
-        width, height = edit_format.fit((width, height), settings.resolution_box(int(resolution)))
-    return dict(width=width, height=height, fps=int(_chosen("CLIPFLOW_FPS") or fps))
+    stream = probe_stream(workspace.video(video, allow_generated=True))
+    folder = project_folder(workspace.root, [video])
+    size = edit_format.chosen(folder)
+    if size is None:
+        size = edit_format.fit(shown_size(stream), settings.FULL_HD, enlarge=False)
+        if resolution := _chosen("CLIPFLOW_RESOLUTION"):
+            size = edit_format.fit(size, settings.resolution_box(int(resolution)))
+    footage = min(settings.AUTO_FPS, max(1, round(Fraction(stream["avg_frame_rate"]))))
+    fps = edit_format.chosen_rate(folder) or int(_chosen("CLIPFLOW_FPS") or footage)
+    return dict(width=size[0], height=size[1], fps=fps)
 
 
-def fill_project(workspace: Workspace, plan: ProjectPlan | dict | str, *,
-                 user_size: tuple[int, int] | list[int] | None = None, user_fps: int | None = None,
-                 adjustments: list[dict] | None = None, clip_updates: list[dict] | None = None) -> tuple[ProjectPlan, dict]:
-    """Apply revisions before changing the plan's clock to the user's chosen rate."""
-    if isinstance(plan, str):
-        project = load_project_plan(workspace, plan)
-        notes: dict = {}
-        if adjustments is not None:
-            project = ProjectPlan.model_validate(dict(project.model_dump(mode="json"), adjustments=adjustments))
-    else:
-        if adjustments is not None:
-            raise ValueError("Use adjustments with a saved project path")
-        project, notes = _fill(workspace, ProjectPlan.model_validate(plan))
-    if clip_updates is not None:
-        from clipflow.editing.project.project_revision import revise_clips
-
-        project = revise_clips(project, clip_updates)
-    folder = project_folder(workspace.root, project.edit.model_dump(mode="json"))
-    size = edit_format.check(user_size) if user_size is not None else None
-    rate = edit_format.check_rate(user_fps) if user_fps is not None else None
-    if size or rate:
-        edit_format.record(folder, size, rate)
-    return _convert(workspace, project, size or edit_format.chosen(folder), rate or edit_format.chosen_rate(folder), notes)
+class LiveFormatMismatch(ValueError):
+    """The finished video does not match the format picked in Live."""
 
 
-def _fill(workspace: Workspace, plan: ProjectPlan) -> tuple[ProjectPlan, dict]:
-    """Use saved settings and the footage only for omitted fields of inline plans."""
-    given = set(plan.model_fields_set)
-    if {"width", "height"} & given:  # Half a frame size from the footage would change the shape.
-        given |= {"width", "height"}
-    used: dict = {}
-    notes: dict = {}
-    if {"width", "fps"} - given:
-        edit = plan.edit
-        found = footage_format(workspace, edit.clips)
-        if edit.transition_fps:  # Transitions are timed in frames of their own rate.
-            found["fps"] = edit.transition_fps
-        used = {name: value for name, value in found.items() if name not in given}
-    if used:
-        text = "Using the saved defaults or footage for omitted fields. Set a field in the plan to override it."
-        if "fps" in used:
-            text += f" Frame numbers in the plan count at {used['fps']} fps."
-        notes["footage_format"] = dict(used, note=text)
-    if "crf" not in given and (crf := _chosen("CLIPFLOW_VIDEO_CRF")):
-        used["crf"] = int(crf)
-        notes["user_defaults"] = dict(crf=int(crf), note="Taken from the user's Settings because the plan omits it.")
-    return plan.model_copy(update=used) if used else plan, notes
+def require_live_format(folder: Path, video: Path) -> None:
+    """Reject stale or externally rendered files that miss the active edit's explicit choices."""
+    size, fps = edit_format.chosen(folder), edit_format.chosen_rate(folder)
+    if not size and not fps:
+        return
+    stream = probe_stream(video)
+    if size and shown_size(stream) != size:
+        raise LiveFormatMismatch(f"Live requires {edit_format.text(size)}. Render the edit again with cf.Edit.")
+    if fps and Fraction(stream["avg_frame_rate"]) != fps:
+        raise LiveFormatMismatch(f"Live requires {fps} fps. Render the edit again with cf.Edit.")
 
 
-def _convert(workspace: Workspace, project: ProjectPlan, size, rate: Optional[int], notes: dict) -> tuple:
-    """Apply the user's size and rate when possible and explain any required rebuilds."""
-    made, texts, old = project, [], (project.width, project.height)
-    choice: dict[str, int] = {}
-    if size and size != old:
-        choice.update(width=size[0], height=size[1])
-        now = edit_format.text(old)
-        texts.append(f"The user chose {edit_format.text(size)}.")
-        if not edit_format.same_shape(size, old):
-            texts.append(f"This plan is still {now}. {edit_format.REFRAME}")
-        elif project.animation:
-            texts.append(f"This plan is still {now}, because its animations fit only that size: "
-                         "render them again, then set the project's width and height.")
-        else:
-            made = made.model_copy(update=dict(width=size[0], height=size[1]))
-            texts.append(f"It replaces {now}. Check titles made for the old size.")
-    if rate and rate != project.fps:
-        choice["fps"] = rate
-        texts.append(f"The user chose {rate} fps.")
-        try:
-            made = _change_rate(workspace, made, rate)
-            choice["was_fps"] = project.fps
-            texts.append(f"It replaces {project.fps} fps: effects, transitions and markers keep their moments, and frame "
-                         f"numbers now count at {rate} fps. Footage and videos rendered earlier only repeat or drop "
-                         "frames, so render your own animations again at the new rate.")
-        except ValueError as error:
-            texts.append(f"This plan stays at {project.fps} fps: {str(error)[:300]}. Rebuild that part, then set fps and "
-                         "move every frame number with it.")
-    if not choice:
-        return project, notes
-    return made, dict(notes, format_choice=dict(choice, note=" ".join(texts)))
+def _facts(media: Any) -> dict:
+    """Describe the streams of an open file, which agents otherwise read with ffprobe."""
+    video = media.streams.video[0]
+    facts = dict(seconds=round(media.duration / 1_000_000, 3) if media.duration else None, video=dict(
+        codec=video.codec_context.name, size=[video.width, video.height], fps=round(float(video.average_rate or 0), 3),
+        frames=video.frames))
+    if media.streams.audio:
+        sound = media.streams.audio[0]
+        facts["audio"] = dict(codec=sound.codec_context.name, rate=sound.rate, channels=sound.channels)
+    return facts
 
 
-def _change_rate(workspace: Workspace, project: ProjectPlan, rate: int) -> ProjectPlan:
-    """Change the rate only when the result passes the same check as a render."""
-    from clipflow.editing.project.project_render import render_project
-    from clipflow.editing.project.project_revision import change_rate
+def deliver(workspace: Workspace, video: str, filename: str, *,
+            folder: Literal["output/final", "."] = "output/final") -> dict:
+    """Copy a finished MP4 to its place without overwriting files, and describe the copy."""
+    import av
 
-    made = change_rate(project, rate)
-    render_project(workspace, made)
-    return made
-
-
-def output_range(notes: dict, start: int, end: Optional[int]) -> tuple:
-    """Move a frame range given for the plan's former rate to the new one."""
-    choice = notes.get("format_choice", {})
-    if "was_fps" not in choice:
-        return start, end
-    ratio = choice["fps"] / choice["was_fps"]
-    return round(start * ratio), end if end is None else max(round(end * ratio), round(start * ratio) + 1)
-
-
-def render_project(workspace: Workspace, plan: ProjectPlan | dict | str, *, render: bool = False,
-                   start: int = 0, end: int | None = None, reuse: bool = True, save_plan: bool = False,
-                   user_size: tuple[int, int] | list[int] | None = None, user_fps: int | None = None,
-                   adjustments: list[dict] | None = None, clip_updates: list[dict] | None = None,
-                   qa_policy: ReviewPolicy | dict | None = None, audio_lock: AudioLock | dict | None = None) -> dict:
-    """Preflight a plan or workspace JSON path and optionally render a fresh revision.
-
-    The range is in output frames at the original plan's rate, with an exclusive end.
-    Pass the mixer's `audio_lock` to pin the audio. Use `save_plan` to keep a preflight snapshot.
-    Live publication is a separate step.
-    """
-    from clipflow.editing.project import project_render, project_revision
-
-    if any(type(flag) is not bool for flag in (render, reuse, save_plan)):
-        raise ValueError("render, reuse and save_plan must be booleans")
-    if type(start) is not int or start < 0 or end is not None and (type(end) is not int or end <= start):
-        raise ValueError("Use a nonempty range of whole frames starting at zero or later")
-    if save_plan and isinstance(plan, str) and adjustments is None and clip_updates is None:
-        raise ValueError("Use save_plan with an inline plan or a revision")
-    lock = AudioLock.model_validate(audio_lock) if audio_lock is not None else None
-    policy = ReviewPolicy.model_validate(qa_policy) if qa_policy is not None else None
-    project, notes = fill_project(workspace, plan, user_size=user_size, user_fps=user_fps,
-                                  adjustments=adjustments, clip_updates=clip_updates)
-    start, end = output_range(notes, start, end)
-    report = project_render.render_project(workspace, project, render, start, end, reuse, policy, lock)
-    if save_plan and not render:
-        if lock is not None:
-            project = project.model_copy(update={"audio_lock": lock})
-        report["plan"] = project_revision.save_preflight(workspace, project)
-    return report | notes
-
-
-def deliver(workspace: Workspace, video: str, filename: str, *, folder: Literal["output/final", "."] = "output/final",
-            clean: bool = False) -> dict:
-    """Copy a finished MP4 without overwriting files, optionally clearing unused older previews."""
-    from clipflow.editing.project import delivery
-
-    if type(clean) is not bool:
-        raise ValueError("clean must be a boolean")
-    result = delivery.copy_mp4(workspace, video, filename, folder)
-    if clean:
-        from clipflow.live.edits.project_files import remove_old_previews
-
-        try:
-            result["cleaned"] = remove_old_previews(workspace.root, keep=video)
-        except Exception as error:
-            result["cleaned"] = {"error": str(error)}
-    return result
+    if folder not in ("output/final", "."):
+        raise ValueError("Deliver to output/final or the workspace root")
+    if not isinstance(filename, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9 _-]{0,119}\.mp4", filename):
+        raise ValueError("Use a plain MP4 filename with letters, digits, spaces, hyphens or underscores")
+    output = workspace.root / "output"
+    source = workspace.video(video, allow_generated=True)
+    if (not any(source.is_relative_to(output / name) for name in ("mcp", "work")) or source.suffix.lower() != ".mp4"
+            or workspace.contained(output) != output or PureWindowsPath(filename).is_reserved()):
+        raise ValueError("Use an MP4 under output/mcp or output/work and a non-reserved destination name")
+    require_live_format(project_folder(workspace.root, [str(source)]), source)
+    destination = workspace.contained(workspace.root / folder)
+    destination.mkdir(exist_ok=True)
+    target = destination / filename
+    digest = hashlib.sha256()
+    with source.open("rb") as reader:
+        with av.open(reader, format="mp4") as media:
+            if not media.streams.video:
+                raise ValueError("Expected a video stream")
+            facts = _facts(media)
+        reader.seek(0)
+        with target.open("xb") as writer:
+            try:
+                while chunk := reader.read(1024 * 1024):
+                    writer.write(chunk)
+                    digest.update(chunk)
+                writer.flush()
+            except BaseException:
+                writer.close()
+                target.unlink(missing_ok=True)
+                raise
+    return {"output": target.relative_to(workspace.root).as_posix(), "sha256": digest.hexdigest(),
+            "bytes": target.stat().st_size, **facts}

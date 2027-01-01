@@ -122,7 +122,15 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/clean" dist/*.whl
           cd "$RUNNER_TEMP"
           clean/bin/clipflow --help
-          clean/bin/python -c "import clipflow.sdk, clipflow.agent.mcp_server"
+          clean/bin/python - <<'PY'
+          import sys
+          import clipflow as cf
+          for module in (cf, cf.library):
+              for name in module.__all__:
+                  getattr(module, name)
+          assert "clipflow.agent.mcp" not in sys.modules
+          import clipflow.agent.mcp_server
+          PY
 
   tests:
     name: Tests on ${{ matrix.os }}

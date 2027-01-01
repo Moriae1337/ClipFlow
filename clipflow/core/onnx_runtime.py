@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from collections import OrderedDict
 from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
@@ -104,11 +103,6 @@ def windows_cards() -> list[tuple[int, int, int]]:
         return []
 
 
-def pick_windows_dml_device() -> int:
-    """Return the DXGI index of the card with the most memory of its own, or 0 when none is listed."""
-    return max(windows_cards(), key=lambda card: card[1], default=(0, 0, 0))[0]
-
-
 def memory_budget() -> int:
     """Bytes that one model run may take safely on the device that `auto` selects.
 
@@ -135,54 +129,36 @@ def default_cpu_threads() -> int:
     return int(raw) if raw.isdigit() else 0
 
 
-def select_providers(
-    available: list[str],
-    *,
-    platform: Optional[str] = None,
-    device: Optional[str] = None,
-    dml_device_id: Optional[int] = None,
-) -> list[Any]:
-    """Choose ordered ONNX Runtime execution providers for the current OS.
-
-    Args:
-        available: Provider names reported by ``onnxruntime.get_available_providers()``.
-        platform: Override ``sys.platform`` for testing.
-        device: ``auto``, ``cpu``, ``gpu`` or a non-negative integer GPU index.
-        dml_device_id: Explicit DirectML adapter index on Windows.
-
-    Returns:
-        Ordered list accepted by ``onnxruntime.InferenceSession(..., providers=...)``.
-    """
-    plat = sys.platform if platform is None else platform
+def select_providers(available: list[str], *, device: Optional[str] = None) -> list[Any]:
+    """Order providers for auto, cpu, gpu or a numeric GPU index, defaulting to CLIPFLOW_ONNX_DEVICE."""
     choice = (os.environ.get("CLIPFLOW_ONNX_DEVICE", "auto") if device is None else device).strip().lower()
     if choice == "cpu":
         return ["CPUExecutionProvider"]
 
     explicit_id = int(choice) if choice.isdigit() else None
     providers: list[Any] = []
-
-    if plat == "win32":
-        if "DmlExecutionProvider" in available and (windows_cards() or not _nvidia_hidden()):
-            dev_id = (
-                explicit_id
-                if explicit_id is not None
-                else (dml_device_id if dml_device_id is not None else pick_windows_dml_device())
-            )
-            providers.append(("DmlExecutionProvider", {"device_id": dev_id}))
-        if "CUDAExecutionProvider" in available:
-            opts = {"device_id": explicit_id} if explicit_id is not None else {}
-            providers.append(("CUDAExecutionProvider", opts) if opts else "CUDAExecutionProvider")
-    elif plat == "darwin":
+    if sys.platform == "win32":
+        if "DmlExecutionProvider" in available:
+            cards = windows_cards()
+            if cards or not _nvidia_hidden():
+                adapter = explicit_id
+                if adapter is None:
+                    adapter = max(cards, key=lambda card: card[1], default=(0, 0, 0))[0]
+                providers.append(("DmlExecutionProvider", {"device_id": adapter}))
+        candidates = ("CUDAExecutionProvider",)
+    elif sys.platform == "darwin":
         # No ClipFlow model has been checked on CoreML yet, so it runs only on request.
-        if "CoreMLExecutionProvider" in available and choice != "auto":
-            providers.append("CoreMLExecutionProvider")
+        candidates = () if choice == "auto" else ("CoreMLExecutionProvider",)
     else:
-        for ep in ("CUDAExecutionProvider", "ROCMExecutionProvider", "OpenVINOExecutionProvider"):
-            if ep in available:
-                if ep in ("CUDAExecutionProvider", "ROCMExecutionProvider") and explicit_id is not None:
-                    providers.append((ep, {"device_id": explicit_id}))
-                else:
-                    providers.append(ep)
+        candidates = ("CUDAExecutionProvider", "ROCMExecutionProvider", "OpenVINOExecutionProvider")
+
+    for name in candidates:
+        if name not in available:
+            continue
+        if explicit_id is not None and name in ("CUDAExecutionProvider", "ROCMExecutionProvider"):
+            providers.append((name, {"device_id": explicit_id}))
+        else:
+            providers.append(name)
 
     if "CPUExecutionProvider" in available or not providers:
         providers.append("CPUExecutionProvider")
@@ -215,7 +191,7 @@ def prefer_pytorch(weights: Path, *, recurrent: bool = False) -> bool:
 
 # Direct3D reports a removed, hung or reset card and exhausted memory by these codes.
 _LOST_CARD = ("887a0005", "887a0006", "887a0007", "887a0020")
-_NO_MEMORY = ("8007000e", "out of memory", "failed to allocate memory")
+_NO_MEMORY = ("8007000e", "out of memory", "failed to allocate memory", "bad allocation", "bad_alloc")
 
 
 def _failed(error: BaseException, codes: tuple[str, ...]) -> bool:
@@ -223,17 +199,14 @@ def _failed(error: BaseException, codes: tuple[str, ...]) -> bool:
     return any(code in message for code in codes)
 
 
-def _open(path: Path, providers: list[Any], sizes: Mapping[str, int], level: str, threads: int, lean: bool) -> Any:
+def _open(path: Path, providers: list[Any], sizes: Mapping[str, int], threads: int, lean: bool) -> Any:
     import onnxruntime as ort
 
     if "CUDAExecutionProvider" in [entry if isinstance(entry, str) else entry[0] for entry in providers]:
         ort.preload_dlls()  # Finds the CUDA libraries that pip installed; the loader does not look there.
     options = ort.SessionOptions()
     options.log_severity_level = 4  # Failures reach the caller as exceptions.
-    options.graph_optimization_level = {
-        "all": ort.GraphOptimizationLevel.ORT_ENABLE_ALL,
-        "basic": ort.GraphOptimizationLevel.ORT_ENABLE_BASIC,
-    }[level]
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     for name, size in sizes.items():
         options.add_free_dimension_override_by_name(name, size)
     if any(entry[0] == "DmlExecutionProvider" for entry in providers if isinstance(entry, tuple)):
@@ -253,42 +226,39 @@ class OnnxModel:
     operation, which needs about half the memory, and at last on the processor.
     """
 
-    def __init__(self, path: Path, *, level: str = "all", device: Optional[str] = None, threads: Optional[int] = None,
-                 keep: int = 1):
+    def __init__(self, path: Path, *, device: Optional[str] = None, threads: Optional[int] = None) -> None:
         """Prepare a model without reading it.
 
         Args:
-            level: Graph optimization, `all` or `basic`.
             device: Overrides `CLIPFLOW_ONNX_DEVICE`: `auto`, `cpu`, `gpu` or a card number.
             threads: Processor threads; 0 lets ONNX Runtime choose.
-            keep: How many input sizes stay loaded at once.
         """
         self.path = Path(path)
-        self._level, self._device, self._keep = level, device, keep
+        self._device = device
         self._threads = default_cpu_threads() if threads is None else threads
-        self._sessions: OrderedDict[tuple, Any] = OrderedDict()
+        self._current: Optional[tuple[tuple, Any]] = None
         self._modes: dict[tuple, str] = {}  # Sizes that did not fit: "lean" or "cpu".
         self._lock = Lock()
 
     @property
     def provider(self) -> str:
         """The provider of the latest session, or an empty string before the first run."""
-        return next(reversed(self._sessions.values())).get_providers()[0] if self._sessions else ""
+        current = self._current
+        return current[1].get_providers()[0] if current else ""
 
     def _session(self, sizes: Mapping[str, int], key: tuple) -> Any:
-        if key not in self._sessions:
-            while len(self._sessions) >= self._keep:
-                self._sessions.popitem(last=False)
+        if self._current is None or self._current[0] != key:
+            # Release the previous size before allocating another session on the same card.
+            self._current = None
             mode = self._modes.get(key)
             try:
                 import onnxruntime as ort
             except ImportError as error:
                 raise RuntimeError("ONNX models need onnxruntime: uv sync") from error
             providers = select_providers(ort.get_available_providers(), device="cpu" if mode == "cpu" else self._device)
-            self._sessions[key] = _open(self.path, providers, sizes, self._level, self._threads, mode == "lean")
-            logger.info("Opened %s on %s", self.path.name, self._sessions[key].get_providers()[0])
-        self._sessions.move_to_end(key)
-        return self._sessions[key]
+            self._current = key, _open(self.path, providers, sizes, self._threads, mode == "lean")
+            logger.info("Opened %s on %s", self.path.name, self.provider)
+        return self._current[1]
 
     def run(self, inputs: Mapping[str, np.ndarray], sizes: Optional[Mapping[str, int]] = None, *,
             lean: bool = False) -> list[np.ndarray]:
@@ -297,6 +267,9 @@ class OnnxModel:
         Args:
             sizes: Values of the model's named dimensions. Each combination opens its own faster session.
             lean: Start this size operation by operation, slower but in half the memory.
+
+        Raises:
+            RuntimeError: The computer has too little free memory even for the processor.
         """
         sizes = sizes or {}
         key = tuple(sorted(sizes.items()))
@@ -307,11 +280,14 @@ class OnnxModel:
                 try:
                     return self._session(sizes, key).run(None, dict(inputs))
                 except Exception as error:
-                    mode, lost = self._modes.get(key), _failed(error, _LOST_CARD)
-                    if mode == "cpu" or self._device == "cpu" or not (lost or _failed(error, _NO_MEMORY)):
+                    mode, lost, full = self._modes.get(key), _failed(error, _LOST_CARD), _failed(error, _NO_MEMORY)
+                    if mode == "cpu" or self._device == "cpu" or not (lost or full):
+                        if full:
+                            raise RuntimeError(f"Not enough free memory to run {self.path.name}. Close other "
+                                               "programs or free disk space for the page file, then repeat.") from error
                         raise
                     if lost:
                         self._device = "cpu"
                     self._modes[key] = "cpu" if lost or mode == "lean" else "lean"
                     logger.warning("%s steps down to %s: %s", self.path.name, self._modes[key], str(error)[-160:])
-                    self._sessions.clear()  # A failed card also invalidates sessions of other sizes.
+                    self._current = None

@@ -226,6 +226,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
         with:
           path: artifacts
@@ -240,5 +244,6 @@ jobs:
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" artifacts/* --repo "$REPO" --clobber
           else
-            gh release create "$TAG" artifacts/* --repo "$REPO" --generate-notes --title "ClipFlow $TAG"
+            gh release create "$TAG" artifacts/* --repo "$REPO" \
+              --notes-file packaging/release-notes.md --title "ClipFlow $TAG"
           fi

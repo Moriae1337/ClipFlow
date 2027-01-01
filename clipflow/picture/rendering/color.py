@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image
 
 from clipflow.core import processes
+from clipflow.core.workspace import Workspace
 from clipflow.picture.rendering.stream_info import probe_stream
 
 
@@ -123,7 +124,7 @@ def _palette(rgb: np.ndarray, bit_depth: int, colors: int) -> list[dict]:
 
 def _color_metadata(video: dict) -> dict:
     """Normalize missing color tags and bit depth without guessing a range."""
-    def tag(key):
+    def tag(key: str) -> Any:
         value = video.get(key)
         return None if value in (None, "", "unknown", "unspecified", "N/A") else value
 
@@ -196,11 +197,11 @@ def _measure(raw: bytes, w: int, h: int, depth: int, meta: dict, colors: int, rg
     return result
 
 
-def analyze_color(video: Path, timestamps: list[float], colors: int = 5) -> dict:
-    """Measure frames in request order, sampling from the video stream origin.
+def analyze_color(workspace: Workspace, video: str, timestamps: list[float], colors: int = 5) -> dict:
+    """Measure frames of workspace footage or a rendered preview, in request order.
 
     Args:
-        timestamps: Video-relative seconds rounded to the nearest stream tick.
+        timestamps: Seconds from the video stream origin, rounded to the nearest stream tick.
 
     Raises:
         ValueError: If a request, stream format or presentation time is unsupported.
@@ -208,7 +209,8 @@ def analyze_color(video: Path, timestamps: list[float], colors: int = 5) -> dict
     if not 1 <= len(timestamps) <= 16 or any(not math.isfinite(t) or t < 0 for t in timestamps):
         raise ValueError("Expected 1 to 16 finite nonnegative timestamps")
     _check_colors(colors)
-    stream = probe_stream(video)
+    path = workspace.video(video, allow_generated=True)
+    stream = probe_stream(path)
     meta = _color_metadata(stream)
     depth = {"yuv420p": 8, "yuv420p10le": 10}.get(meta["pixel_format"])
     if depth is None or meta["bit_depth"] not in (None, depth):
@@ -223,7 +225,7 @@ def analyze_color(video: Path, timestamps: list[float], colors: int = 5) -> dict
     for t in timestamps:
         target = origin + round(Fraction(str(t)) / tick)
         if target not in cache:
-            raw, pts, w, h = _decode(video, meta, target, tick)
+            raw, pts, w, h = _decode(path, meta, target, tick)
             stats = _measure(raw, w, h, depth, meta, colors, rgb_ok)
             cache[target] = {"sampled_seconds": float((pts - origin) * tick), **stats}
         frames.append({"requested_seconds": t, **cache[target]})

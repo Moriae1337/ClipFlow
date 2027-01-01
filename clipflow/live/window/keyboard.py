@@ -2,13 +2,16 @@
 
 import sys
 from functools import cache
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from PySide6.QtCore import QKeyCombination, Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QKeyEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import QCheckBox, QComboBox, QPushButton, QSlider
 
-from clipflow.live.window.style import ACCENT, AMBER, BLUE
+from clipflow.live.window.ui.style import ACCENT, AMBER, BLUE
+
+if TYPE_CHECKING:
+    from clipflow.live.window.main import LiveWindow
 
 _SHIFT, _CTRL = Qt.KeyboardModifier.ShiftModifier, Qt.KeyboardModifier.ControlModifier
 _PLAIN = Qt.KeyboardModifier.NoModifier
@@ -112,7 +115,7 @@ def _latin_layout() -> Optional[int]:
     return next((hkl for hkl in layouts if _typed(0x41, 0x1E, False, hkl) == "a"), None)
 
 
-def latin_key(event) -> Optional[int]:
+def latin_key(event: QKeyEvent) -> Optional[int]:
     """On Windows, the key this physical key gives in the user's Latin layout, or None.
 
     Qt's shortcuts already find letters and digits on any layout; this covers punctuation such as
@@ -139,11 +142,11 @@ class Keyboard:
         shortcuts: Bound shortcuts, and whether each one also works while a panel is open.
     """
 
-    def __init__(self, window):
+    def __init__(self, window: "LiveWindow") -> None:
         self.window = window
         self.shortcuts: list[tuple[QShortcut, bool]] = []
 
-    def bind(self):
+    def bind(self) -> None:
         """Bind the player's shortcuts and keep buttons from taking the keyboard."""
         for key, mods, repeat, always in SHORTCUTS:
             shortcut = QShortcut(QKeySequence(QKeyCombination(mods, key)), self.window)
@@ -155,12 +158,12 @@ class Keyboard:
             if not any(panel.isAncestorOf(widget) for panel in self.window.panels.made.values()):
                 widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Keys stay with the player.
 
-    def enable(self, player_keys: bool):
+    def enable(self, player_keys: bool) -> None:
         """Turn the player's keys on or off; shortcuts that open panels always work."""
         for shortcut, always in self.shortcuts:
             shortcut.setEnabled(always or player_keys)
 
-    def handle_key(self, key: int, mods, repeat: bool = False) -> bool:
+    def handle_key(self, key: int, mods: Qt.KeyboardModifier, repeat: bool = False) -> bool:
         """Act on one key press; `False` leaves it to the focused widget.
 
         Args:
@@ -193,7 +196,7 @@ class Keyboard:
                     or bool(window.meta) and self._version_key(key, ctrl, shift, alt, repeat))
         return True
 
-    def _escape(self):
+    def _escape(self) -> None:
         """Leave full screen, close the topmost open strip, or drop the range when neither is open."""
         window = self.window
         if window.full.active:

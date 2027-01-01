@@ -1,18 +1,23 @@
 """The dialog that shows what deleting an edit removes, and asks for it."""
 
 import sys
+from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLayout, QPlainTextEdit, QVBoxLayout, QWidget
 
-from clipflow.live.window.style import AMBER, GREEN, RED, SOFT, TEXT
-from clipflow.live.window.widgets import amount, button, count, label
+from clipflow.live.window.ui.style import AMBER, GREEN, RED, SOFT, TEXT
+from clipflow.live.window.ui.widgets import amount, button, count, label
+
+if TYPE_CHECKING:
+    from clipflow.live.window.panels.projects import ProjectsPanel
 
 
 class DeletionReview(QDialog):
     """Keep the confirmation tied to the edit and paths the user reviewed."""
 
-    def __init__(self, panel):
+    def __init__(self, panel: "ProjectsPanel") -> None:
         super().__init__(panel)
         self.panel = panel
         self.removing = False
@@ -61,19 +66,21 @@ class DeletionReview(QDialog):
         for control in (self.keep, self.confirm, self.check, self.toggle):
             control.setAutoDefault(False)
 
-    def _expand(self, expanded: bool):
+    def _expand(self, expanded: bool) -> None:
         if not expanded:
             self.include.setChecked(False)
         self.details.setVisible(expanded)
         self.toggle.setText("Hide files" if expanded else "Show files")
         self._fit_height()
 
-    def _fit_height(self):
+    def _fit_height(self) -> None:
         # Release the expanded minimum height before shrinking the dialog.
-        self.layout().activate()
-        self.resize(self.width(), self.layout().totalHeightForWidth(self.width()))
+        layout = cast(QLayout, self.layout())
+        layout.activate()
+        self.resize(self.width(), layout.totalHeightForWidth(self.width()))
 
-    def start(self, row: dict):
+    def start(self, row: dict) -> None:
+        """Ask about deleting the selected edit."""
         self.row = row
         action = "Close and delete" if row["current"] else "Delete"
         self.title.setText(f'{action} "{row["name"]}"?')
@@ -90,7 +97,8 @@ class DeletionReview(QDialog):
         self.keep.setFocus()
         self.scan(False)
 
-    def scan(self, extra: bool):
+    def scan(self, extra: bool) -> None:
+        """List what would be deleted; `extra` also looks for other folders."""
         self.confirm.setEnabled(False)
         self.check.hide()
         self.summary.setText("Checking for additional folders..." if extra else "Checking project files...")
@@ -135,7 +143,8 @@ class DeletionReview(QDialog):
         self.retry_extra = extra
         self.panel.background.call("project_files", lambda: self.panel.session.execute(request), ready, failed)
 
-    def describe(self):
+    def describe(self) -> None:
+        """List the videos, folders and records that would go."""
         plan = self.plan
         include = self.include.isChecked()
         whole = include and plan["whole"]
@@ -165,7 +174,8 @@ class DeletionReview(QDialog):
         self.confirm.setEnabled(True)
         self._fit_height()
 
-    def remove(self):
+    def remove(self) -> None:
+        """Delete what was listed."""
         row = self.row
         files = self.include.isChecked()
         self.panel.status.setText(f"Deleting {row['name']}...")
@@ -192,11 +202,12 @@ class DeletionReview(QDialog):
 
         self.panel.delete_current(request, finished)
 
-    def reject(self):
+    def reject(self) -> None:
+        """Close the question unless files are being deleted."""
         if not self.removing:
             super().reject()
 
-    def keyPressEvent(self, event):
+    def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.reject()
         else:

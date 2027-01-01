@@ -1,38 +1,38 @@
-"""Create and revise workspace masks on an explicit video frame grid."""
+"""Create and inspect workspace masks on an explicit video frame grid."""
 
 import os
 from collections import deque
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
+from typing import TYPE_CHECKING, Any, Optional
 
 import av
 import cv2
 import numpy as np
 
+from clipflow.core.workspace import Workspace
 from clipflow.picture.rendering.stream_info import frame_count, preview_stream
-from clipflow.picture.segmentation.mask_registry import MaskRegistryStore
-from clipflow.picture.segmentation.storage import MaskRevision
+from clipflow.picture.segmentation.mask_store import MaskStore
+
+if TYPE_CHECKING:
+    from clipflow.picture.segmentation.sam2_backend import SamVideoTracker
 
 
-def select_frames(samples, count: int, *, comparison=None) -> list[int]:
-    """Return ordered relative indices. Scores flag change, not necessarily a defect."""
+def select_frames(samples: Iterable[np.ndarray], count: int) -> list[int]:
+    """Return ordered relative indices that sample the shot and transient changes."""
     if type(count) is not int or not 1 <= count <= 8:
         raise ValueError("Choose 1 to 8 frames.")
-    recent: deque = deque(maxlen=3)
-    scores = []
-    pairs = zip(samples, comparison) if comparison is not None else ((m, None) for m in samples)
-    for mask, prior in pairs:
+    recent: deque[tuple[np.ndarray, int]] = deque(maxlen=3)
+    scores: list[float] = []
+    for mask in samples:
         small = cv2.resize(mask, (160, 90), interpolation=cv2.INTER_AREA)
         active = small >= 128
         area = int(active.sum())
-        score = float(area == 0)
-        if prior is not None:
-            old = cv2.resize(prior, (160, 90), interpolation=cv2.INTER_AREA)
-            score += float(cv2.absdiff(small, old).sum()) / max(1, int(old.sum()), int(small.sum()))
-        scores.append(score)
+        scores.append(float(area == 0))
         recent.append((active, area))
         if len(recent) == 3:
             (a, left), (b, center), (c, right) = recent
@@ -44,7 +44,7 @@ def select_frames(samples, count: int, *, comparison=None) -> list[int]:
             # A detached speck can be tiny relative to the main moving silhouette.
             if np.any(b & ~(a | c)):
                 _, labels, stats, _ = cv2.connectedComponentsWithStats(b.astype(np.uint8), connectivity=8)
-                overlap = np.bincount(labels.ravel(), weights=(a | c).ravel(), minlength=len(stats))
+                overlap = np.bincount(labels.ravel().astype(np.intp), weights=(a | c).ravel(), minlength=len(stats))
                 detached = (overlap[1:] == 0) & (stats[1:, cv2.CC_STAT_AREA] >= 4)
                 if np.any(detached):
                     scores[-2] += 0.25
@@ -65,26 +65,27 @@ def select_frames(samples, count: int, *, comparison=None) -> list[int]:
     return sorted(picks)
 
 
-def _label(tile, text):
+def _label(tile: np.ndarray, text: str) -> np.ndarray:
     bar = np.full((24, tile.shape[1], 3), (38, 28, 21), np.uint8)
     cv2.putText(bar, text, (6, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (242, 235, 219), 1, cv2.LINE_AA)
     return np.vstack((bar, tile))
 
 
-def _tint(image, mask):
+def _tint(image: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Color the masked part at half strength."""
     weight = mask[..., None].astype(np.float32) / 510
     return (image * (1 - weight) + weight * np.array([240, 200, 12], np.float32)).astype(np.uint8)
 
 
-def review_column(image, mask, frame, version, before=None, previous=None):
-    """Return a labeled BGR column and exact full-resolution change counts."""
+def _review_column(image: np.ndarray, mask: np.ndarray, frame: int) -> tuple[np.ndarray, dict[str, Any]]:
+    """Return a labeled BGR column and full-resolution coverage."""
     h, w = mask.shape
     if image.shape[:2] != (h, w):
         raise ValueError("Mask and source geometry differ.")
     scale = min(320 / w, 240 / h)
     dims = max(1, round(w * scale)), max(1, round(h * scale))
 
-    def tile(pixels):
+    def tile(pixels: np.ndarray) -> np.ndarray:
         small = cv2.resize(pixels, dims, interpolation=cv2.INTER_AREA)
         result = np.zeros((dims[1], 320, 3), np.uint8)
         x = (320 - dims[0]) // 2
@@ -93,17 +94,9 @@ def review_column(image, mask, frame, version, before=None, previous=None):
 
     rgb = tile(image)
     alpha = tile(cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR))
-    current = _label(_tint(rgb, alpha[..., 0]), f"#{frame}   v{version}")
+    current = _label(_tint(rgb, alpha[..., 0]), f"#{frame}")
     stats = {"frame": frame, "coverage": round(float(mask.mean()) / 255, 6)}
-    if before is None:
-        return np.vstack((current, _label(alpha, "Coverage"))), stats
-    prior = tile(cv2.cvtColor(before, cv2.COLOR_GRAY2BGR))[..., 0]
-    old = _label(_tint(rgb, prior), f"#{frame}   v{previous}  before")
-    lost = cv2.subtract(before, mask)
-    added = cv2.subtract(mask, before)
-    stats.update(lost_px=int(np.count_nonzero(lost)), added_px=int(np.count_nonzero(added)))
-    delta = tile(cv2.merge((np.zeros_like(added), added, lost)))
-    return np.vstack((old, current, _label(delta, "Red: lost    Green: added"))), stats
+    return np.vstack((current, _label(alpha, "Coverage"))), stats
 
 
 _sam_lock = Lock()
@@ -112,14 +105,18 @@ _sam_lock = Lock()
 class _Predictors:
     """Keep only the current local image network and its lazily loaded tracker."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.reuse = False
         self.clear()
 
-    def clear(self):
-        self.key = self.image = self.video = None
+    def clear(self) -> None:
+        """Forget the loaded networks."""
+        self.key: Optional[tuple] = None
+        self.image: Any = None
+        self.video: Optional[SamVideoTracker] = None
 
-    def tracker(self, model):
+    def tracker(self, model: str) -> "SamVideoTracker":
+        """Load the tracker on first use."""
         from clipflow.picture.segmentation.sam2_backend import SamVideoTracker
 
         if self.video is None:
@@ -130,7 +127,8 @@ class _Predictors:
 _predictors = _Predictors()
 
 
-def _model_key(model):
+def _model_key(model: str) -> tuple:
+    """Identify the files and settings of a model, so replaced weights load again."""
     from clipflow.picture.segmentation.sam2_backend import active_onnx_folder, resolve_model
 
     exported = active_onnx_folder(model)
@@ -139,20 +137,11 @@ def _model_key(model):
         return (model, exported.resolve(), *((stat.st_ino, stat.st_size, stat.st_mtime_ns) for stat in files))
     config, weights, device, overrides = resolve_model(model)
     stat = weights.stat()
-    return (
-        model,
-        config,
-        weights.resolve(),
-        stat.st_ino,
-        stat.st_size,
-        stat.st_mtime_ns,
-        device,
-        tuple(overrides),
-    )
+    return (model, config, weights.resolve(), stat.st_ino, stat.st_size, stat.st_mtime_ns, device, *overrides)
 
 
 @contextmanager
-def _session(model):
+def _session(model: str) -> Iterator[_Predictors]:
     """Serialize use, drop failed predictors and never share shot state."""
     from clipflow.picture.segmentation.sam2_backend import SamSegmenter
 
@@ -173,25 +162,51 @@ def _session(model):
             raise
 
 
-def registry(ws):
+def registry(ws: Workspace) -> MaskStore:
     """Check the registry and archive directory before reading or writing."""
-    store = MaskRegistryStore(ws.root)
+    store = MaskStore(ws.root)
     ws.contained(ws.root / "masks")
     ws.contained(store.path)
     return store
 
 
-def _frames(path, start, count):
-    with av.open(str(path)) as media:
-        for index, frame in enumerate(media.decode(video=0)):
-            if index >= start:
+def _frames(path: Path, indices: Sequence[int]) -> Iterator[np.ndarray]:
+    """Read increasing absolute indices, converting only requested frames to BGR."""
+    cursor = 0
+    # Retry by ordinal when a seek misses the requested frame or the clock is ambiguous.
+    for seek in (True, False):
+        with av.open(str(path)) as media:
+            stream = media.streams.video[0]
+            rate, origin = stream.average_rate, stream.start_time
+            step = None
+            if seek and indices[0] and rate and rate == stream.base_rate and stream.time_base and origin is not None:
+                step = 1 / (rate * stream.time_base)
+                try:
+                    media.seek(origin + int(indices[0] * step), stream=stream, backward=True)
+                except av.FFmpegError:
+                    continue
+            for index, frame in enumerate(media.decode(stream)):
+                if step is not None:
+                    if frame.pts is None:
+                        break
+                    position = (frame.pts - origin) / step
+                    if position < indices[cursor] - 0.1:
+                        continue
+                    if abs(position - indices[cursor]) > 0.1:
+                        break
+                elif index != indices[cursor]:
+                    continue
                 yield frame.to_ndarray(format="bgr24")
-            if index + 1 == start + count:
-                return
+                cursor += 1
+                if cursor == len(indices):
+                    return
+            if step is None:
+                break
     raise ValueError("Incomplete mask interval.")
 
 
-def _source(ws, video, start, count):
+def _source(ws: Workspace, video: str, start: int, count: int) -> tuple[Path, Fraction]:
+    """Return the path and rate of a video that holds the requested frames."""
     path = ws.video(video, allow_generated=True)
     meta = preview_stream(path, any_color=True)  # Finding a shape needs no exact color.
     if meta.get("avg_frame_rate") in (None, "0/0") or meta.get("r_frame_rate") in (None, "0/0"):
@@ -202,29 +217,33 @@ def _source(ws, video, start, count):
     total = frame_count(path)
     if start < 0 or count <= 0 or start + count > total:
         raise ValueError("Invalid mask frame interval.")
-    return path, meta, rate, total
+    return path, rate
 
 
-def segment(ws, video, mask_id, start, count, seed_frame, box, positive, negative, model, previous=None, *, ranked=False):
-    """Track from a prompt or replace only the tail of an existing revision."""
+def segment(
+    ws: Workspace, video: str, mask_id: str, start: int, count: int, seed_frame: int,
+    box: tuple[float, float, float, float], positive: Sequence[tuple[float, float]],
+    negative: Sequence[tuple[float, float]], model: str, *, ranked: bool = False,
+) -> dict:
+    """Find an object on one frame, track it over a shot and save the masks under a new name.
+
+    Args:
+        start: Absolute first frame of the shot. `count` is its length.
+        seed_frame: Absolute frame that the box and points describe.
+        box: Left, top, right and bottom edges in source pixels.
+        positive: Points on the object in source pixels. `negative` points lie outside it.
+        ranked: Compare several predictions and keep the one that fits the box and points best.
+    """
     store = registry(ws)
-    path, meta, rate, total = _source(ws, video, start, count)
+    path, rate = _source(ws, video, start, count)
     index = seed_frame - start
     if not 0 <= index < count:
         raise ValueError("Seed must fall inside the selected interval.")
     source = path.relative_to(ws.root).as_posix()
-    if previous:
-        previous.track.validate_compatibility(
-            source_id=source,
-            width=meta["width"],
-            height=meta["height"],
-            fps=rate,
-            total_frames=total,
-        )
+    store.require_new(mask_id)
     with _session(model) as predictors, TemporaryDirectory() as folder:
-        first = index if previous else 0
-        for i, frame in enumerate(_frames(path, start + first, count - first)):
-            if i == index - first:
+        for i, frame in enumerate(_frames(path, range(start, start + count))):
+            if i == index:
                 try:
                     seed = predictors.image.segment(
                         frame, box, positive=tuple(positive), negative=tuple(negative),
@@ -236,62 +255,22 @@ def segment(ws, video, mask_id, start, count, seed_frame, box, positive, negativ
                         predictors.image = None
                 if not seed.any():
                     raise ValueError("Empty prediction. Revise the box or points.")
-            if count - first > 1 and not cv2.imwrite(
+            if count > 1 and not cv2.imwrite(
                 str(Path(folder) / f"{i:06}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 98]
             ):
                 raise OSError("Cannot prepare tracking frame.")
-        if count - first == 1:
-            masks = (seed,)
+        if count == 1:
+            masks: Iterable[np.ndarray] = (seed,)
         else:
-            seq = predictors.tracker(model).track(folder, seed, start_frame=index - first)
-            masks = tuple(mask for _, mask in seq)
-        if len(masks) != count - first:
-            raise ValueError("Incomplete SAM track.")
-        revision = (
-            store.storage.load(previous.track).replace_tail(first, enumerate(masks, first))
-            if previous
-            else MaskRevision(masks)
+            seq = predictors.tracker(model).track(folder, seed, start_frame=index)
+            masks = (mask for _, mask in seq)
+        recipe = dict(seed_frame=seed_frame, box=box, positive=positive, negative=negative, model=model)
+        if ranked:
+            recipe["ranked"] = True
+        result = store.save(
+            mask_id, masks, "sam2", recipe, frame_count=count, source_id=source, start_frame=start, fps=rate
         )
-    track = store.storage.save(revision, source_id=source, start_frame=start, fps=rate)
-    recipe = dict(seed_frame=seed_frame, box=box, positive=positive, negative=negative, model=model)
-    if ranked:
-        recipe["ranked"] = True
-    if previous:
-        recipe["source_version"] = previous.version
-    result = store.register(mask_id, track, "sam2", recipe)
-    return {"mask_id": mask_id, **result.model_dump(mode="json")}
-
-
-def correct(ws, mask_id, frame, box, positive, negative, model, version, *, ranked=False):
-    """Keep earlier masks intact when prompting a replacement at an absolute frame."""
-    entry = registry(ws).snapshot().get(mask_id).entry(version)
-    track = entry.track
-    return segment(
-        ws,
-        track.source_id,
-        mask_id,
-        track.start_frame,
-        track.frame_count,
-        frame,
-        box,
-        positive,
-        negative,
-        model,
-        entry,
-        ranked=ranked,
-    )
-
-
-def inspect_frame(ws, mask_id, frame, version):
-    """Return a grayscale PNG and a tinted preview over source pixels."""
-    store = registry(ws)
-    track = store.resolve(mask_id, version)
-    mask = store.storage.read_frame(track, frame)
-    path = ws.video(track.source_id, allow_generated=True)
-    image = next(_frames(path, frame, 1))
-    weight = mask[..., None].astype(np.float32) / 510
-    preview = image * (1 - weight) + weight * np.array([240, 200, 12])
-    return [cv2.imencode(".png", item)[1].tobytes() for item in (mask, preview.astype(np.uint8))]
+    return {"mask_id": mask_id, **result.model_dump(mode="json", exclude={"id"})}
 
 
 def _enclosed_areas(mask: np.ndarray) -> np.ndarray:
@@ -302,34 +281,25 @@ def _enclosed_areas(mask: np.ndarray) -> np.ndarray:
     return area[inside]
 
 
-def inspect_sequence(ws, mask_id, version=None, compare_to=None, frames=None, count=5, video=None):
-    """Review up to eight absolute frame indices from a single registry snapshot."""
+def inspect_sequence(ws: Workspace, mask_id: str, frames: Optional[list[int]] = None, count: int = 5,
+                     video: Optional[str] = None) -> tuple[dict[str, Any], bytes]:
+    """Draw up to eight frames of a mask over its video.
 
+    Args:
+        frames: Absolute frame numbers. Omit them to pick `count` telling frames.
+        video: Reject a mask that belongs to another video.
+
+    Returns:
+        The coverage and gaps of every frame, and a JPEG.
+    """
     store = registry(ws)
-    item = store.snapshot().get(mask_id)
-    entry = item.entry(version)
-    number, track = entry.version, entry.track
+    track = store.resolve(mask_id)
     if video is not None and ws.video(video, allow_generated=True) != ws.video(track.source_id, allow_generated=True):
-        raise ValueError("The selected mask version belongs to a different video.")
-    prior = item.resolve(compare_to) if compare_to is not None else None
-    if prior:
-        prior.validate_compatibility(
-            source_id=track.source_id,
-            width=track.width,
-            height=track.height,
-            fps=Fraction(track.fps_num, track.fps_den),
-            total_frames=track.start_frame + track.frame_count,
-        )
-        if (prior.start_frame, prior.frame_count) != (track.start_frame, track.frame_count):
-            raise ValueError("Versions must cover identical intervals.")
+        raise ValueError("The selected mask belongs to a different video.")
     if not 1 <= count <= 8:
         raise ValueError("Choose 1 to 8 frames.")
     if frames is None:
-        indices = select_frames(
-            store.storage.iter_frames(track),
-            count,
-            comparison=store.storage.iter_frames(prior) if prior else None,
-        )
+        indices = select_frames(store.iter_frames(track), count)
         chosen = [track.start_frame + i for i in indices]
     else:
         if not 1 <= len(frames) <= 8 or len(set(frames)) != len(frames):
@@ -339,12 +309,9 @@ def inspect_sequence(ws, mask_id, version=None, compare_to=None, frames=None, co
         chosen = sorted(frames)
     path = ws.video(track.source_id, allow_generated=True)
     columns, stats = [], []
-    for i, image in enumerate(_frames(path, chosen[0], chosen[-1] - chosen[0] + 1), chosen[0]):
-        if i not in chosen:
-            continue
-        mask = store.storage.read_frame(track, i)
-        before = store.storage.read_frame(prior, i) if prior else None
-        column, info = review_column(image, mask, i, number, before, compare_to)
+    masks = store.iter_frames(track, chosen)
+    for i, image, mask in zip(chosen, _frames(path, chosen), masks, strict=True):
+        column, info = _review_column(image, mask, i)
         holes = _enclosed_areas(mask)
         if holes.size:
             info["enclosed_gaps"] = dict(count=int(holes.size), min_px=int(holes.min()), max_px=int(holes.max()))
@@ -355,8 +322,6 @@ def inspect_sequence(ws, mask_id, version=None, compare_to=None, frames=None, co
         raise ValueError("Could not encode mask review.")
     return {
         "mask_id": mask_id,
-        "version": number,
-        "compare_to": compare_to,
         "selection": "change and coverage" if frames is None else "explicit",
         "frames": stats,
     }, encoded.tobytes()

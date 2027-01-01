@@ -2,9 +2,12 @@
 
 import math
 import re
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
 
 PINK = "#FF4D8D"
-_NAMED = dict(pink=PINK, white="#FFFFFF", black="#111111")  # Drawings saved before any colour could be picked.
 TOOLS = ("pen", "arrow")
 MAX_MARKS, MAX_POINTS = 40, 2000
 
@@ -36,8 +39,7 @@ def check(sketch: dict) -> dict:
 
 def ink(mark: dict) -> str:
     """Return the stroke's colour as #RRGGBB."""
-    color = mark.get("color", PINK)
-    return _NAMED.get(color, color)
+    return mark.get("color", PINK)
 
 
 def inks(mark: dict) -> tuple[str, str]:
@@ -73,7 +75,7 @@ def summary(sketch: dict) -> dict:
     return dict(frame=sketch["frame"], seconds=sketch["seconds"], marks=marks)
 
 
-def sheet(pixels, marks: list[dict], edge: int = 900) -> bytes:
+def sheet(pixels: "np.ndarray", marks: list[dict], edge: int = 900) -> bytes:
     """Return a JPEG with the clean frame first and the same frame with the drawing second.
 
     Args:

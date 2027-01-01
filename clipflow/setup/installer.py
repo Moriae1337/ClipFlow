@@ -7,11 +7,18 @@ import tomllib
 from pathlib import Path
 
 from clipflow.core.files import StagingDirectory, publish_new, write_json_atomic
-from clipflow.setup.agents import _clipflow_server, codex_config
+from clipflow.setup.agents import claude_config, codex_config, has_clipflow
 
 
 def _edit(path: Path, entry: dict, remove: bool) -> bool:
-    """Update an unambiguous client config and leave unrelated entries intact."""
+    """Add or remove the `clipflow` server of one client and leave everything else as it was.
+
+    Returns:
+        Whether the file changed. A server the user set up or edited stays.
+
+    Raises:
+        ValueError: The file is a link, is malformed or changed meanwhile.
+    """
     if path.is_symlink():
         raise ValueError("Linked config")
     original = path.read_bytes() if path.exists() else None
@@ -26,7 +33,7 @@ def _edit(path: Path, entry: dict, remove: bool) -> bool:
         if servers.get("clipflow") != entry:
             return False
         del servers["clipflow"]
-    elif "clipflow" in servers or _clipflow_server(servers):
+    elif "clipflow" in servers or has_clipflow(servers):
         return False
     else:
         servers["clipflow"] = entry
@@ -59,15 +66,17 @@ def _edit(path: Path, entry: dict, remove: bool) -> bool:
 
 
 def configure(server: Path, workspace: Path, remove: bool) -> int:
-    """Track only entries this installation added so upgrades respect deletions."""
+    """Connect this installation to Codex, Claude Code and Gemini CLI, or disconnect it.
+
+    Only entries this installation added are recorded and removed, so an upgrade respects the user's deletions.
+
+    Returns:
+        Exit code 0, or 1 when a client could not be configured.
+    """
     if not server.is_absolute() or not server.is_file() or not workspace.is_absolute():
         return 1
     entry = {"command": str(server), "args": ["--workspace", str(workspace)]}
-    profiles = (
-        codex_config(),
-        Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()) / ".claude.json",
-        Path.home() / ".gemini/settings.json",
-    )
+    profiles = (codex_config(), claude_config(), Path.home() / ".gemini/settings.json")
     state = server.parent / ".clipflow-mcp.json"
     owned = json.loads(state.read_bytes()) if state.exists() else {}
     failed = False

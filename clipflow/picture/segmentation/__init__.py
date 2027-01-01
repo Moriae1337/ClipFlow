@@ -1,1 +1,1 @@
-"""Masks: create, track, clean up and version them."""
+"""Find an object, follow it through a shot and keep its masks."""

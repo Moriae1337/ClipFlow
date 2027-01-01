@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QColor, QPixmap
@@ -12,15 +13,17 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QLabel,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
-from clipflow.live.window.icons import swatch
-from clipflow.live.window.style import (
+from clipflow.live.window.ui.icons import swatch
+from clipflow.live.window.ui.style import (
     ACCENT,
+    ARROW,
     DIM,
     MIN_BACKGROUND_OPACITY,
     MODES,
@@ -31,30 +34,32 @@ from clipflow.live.window.style import (
     Wallpaper,
     mono_fonts,
 )
-from clipflow.live.window.widgets import JumpSlider, button, label
+from clipflow.live.window.ui.widgets import JumpSlider, button, label
+
+if TYPE_CHECKING:
+    from clipflow.live.window.main import LiveWindow
 
 
 class _Choice(QComboBox):
     """Fit the selected value inline and show full names in the popup."""
 
-    def __init__(self, title: str):
+    def __init__(self, title: str) -> None:
         super().__init__()
         self.setAccessibleName(title)
-        arrow = Path(__file__).with_name("arrow.svg").as_posix()
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setStyleSheet(
             "QComboBox { background: transparent; border: none; border-radius: 3px; padding: 4px 6px; }"
             "QComboBox:hover, QComboBox:focus { background: palette(base); }"
-            f'QComboBox::down-arrow {{ image: url("{arrow}"); width: 12px; height: 12px; }}'
+            f'QComboBox::down-arrow {{ image: url("{ARROW}"); width: 12px; height: 12px; }}'
         )
         self.currentTextChanged.connect(self.updateGeometry)
 
-    def sizeHint(self):
+    def sizeHint(self) -> QSize:
         size = super().sizeHint()
         size.setWidth(self.fontMetrics().horizontalAdvance(self.currentText()) + 36)
         return size
 
-    def showPopup(self):
+    def showPopup(self) -> None:
         self.view().setMinimumWidth(self.view().sizeHintForColumn(0) + 24)
         super().showPopup()
 
@@ -62,7 +67,7 @@ class _Choice(QComboBox):
 class AppearanceEditor(QScrollArea):
     """Apply preferences independently of model downloads and project settings."""
 
-    def __init__(self, viewer):
+    def __init__(self, viewer: "LiveWindow") -> None:
         super().__init__()
         self.viewer = viewer
         self.setWidgetResizable(True)
@@ -95,7 +100,7 @@ class AppearanceEditor(QScrollArea):
         layout.addStretch(1)
         self.sync()
 
-    def _type_and_color(self, grid: QGridLayout):
+    def _type_and_color(self, grid: QGridLayout) -> None:
         grid.addWidget(label("Accent", SOFT), 0, 0)
         self.accent = button("")
         self.accent.setIconSize(QSize(20, 20))
@@ -121,7 +126,7 @@ class AppearanceEditor(QScrollArea):
         grid.addWidget(label("Font", SOFT), 1, 0)
         grid.addLayout(row, 1, 1)
 
-    def _wallpaper(self, grid: QGridLayout):
+    def _wallpaper(self, grid: QGridLayout) -> None:
         grid.addWidget(label("Wallpaper", SOFT), 3, 0)
         self.choose = button("Choose image…", ACCENT)
         self.choose.clicked.connect(self._pick_image)
@@ -143,7 +148,8 @@ class AppearanceEditor(QScrollArea):
         self.opacity, self.percent, self.opacity_label = self._opacity_row(grid, 4, "Wallpaper opacity")
         self.opacity.valueChanged.connect(lambda value: self._change(opacity=value))
 
-    def _opacity_row(self, grid: QGridLayout, index: int, title: str, *, minimum: int = 0):
+    def _opacity_row(self, grid: QGridLayout, index: int, title: str, *,
+                     minimum: int = 0) -> tuple[JumpSlider, QLabel, QLabel]:
         caption = label(title, SOFT)
         slider = JumpSlider()
         slider.setMinimumHeight(22)
@@ -163,14 +169,16 @@ class AppearanceEditor(QScrollArea):
         grid.addLayout(row, index, 1)
         return slider, percent, caption
 
-    def _preview_opacity(self):
+    def _preview_opacity(self) -> None:
         self.viewer.preview_opacity(self.opacity.sliderPosition(), self.background.sliderPosition())
 
     @property
     def look(self) -> Appearance:
+        """Return the appearance the controls describe."""
         return self.viewer.wallpaper.look
 
-    def sync(self):
+    def sync(self) -> None:
+        """Show the player's current appearance in the controls."""
         look = self.look
         self.accent.setIcon(swatch(look.color))
         self.accent.setText(look.color.upper())
@@ -196,12 +204,12 @@ class AppearanceEditor(QScrollArea):
         if look.wallpaper and not available:
             self.message.setText("Wallpaper unavailable. Choose another image or remove it.")
 
-    def _pick_color(self):
+    def _pick_color(self) -> None:
         color = QColorDialog.getColor(QColor(self.look.color), self, "Accent color")
         if color.isValid():
             self._change(accent=color.name())
 
-    def _pick_image(self):
+    def _pick_image(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Choose wallpaper", self.look.wallpaper,
                                               "Images (*.png *.jpg *.jpeg *.webp *.bmp)")
         if not path:
@@ -212,10 +220,10 @@ class AppearanceEditor(QScrollArea):
             return
         self._apply(replace(self.look, wallpaper=path), source)
 
-    def _change(self, **changes):
+    def _change(self, **changes) -> None:
         self._apply(replace(self.look, **changes), self.viewer.wallpaper.source)
 
-    def _apply(self, look: Appearance, source: QPixmap):
+    def _apply(self, look: Appearance, source: QPixmap) -> None:
         try:
             look.save()
         except OSError:

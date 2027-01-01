@@ -65,7 +65,7 @@ def verify_mcp(server: Path, workspace: Path, env: dict[str, str]) -> None:
         ".agents/skills/clipflow-editing/SKILL.md",
         ".agents/skills/clipflow-editing/references/python.md",
         ".agents/skills/clipflow-performance/references/python-rendering.md",
-        ".agents/skills/clipflow-performance/references/effect-performance.md",
+        ".agents/skills/clipflow-picture/SKILL.md",
     ):
         if not (workspace / resource).is_file():
             raise RuntimeError(f"MCP did not install {resource}.")

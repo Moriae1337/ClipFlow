@@ -144,6 +144,7 @@ After installation, check the displayed version, existing project and PATH.
 ## Before publishing
 
 - Match the release tag to the version printed by `packaging/build.py version`.
+- Update [release-notes.md](release-notes.md). Live links to it before an upgrade.
 - Review redistribution terms for bundled FFmpeg builds and libraries.
 - Check which ONNX providers ship in the app. [clipflow.spec](clipflow.spec)
   includes installed ONNX Runtime by default. Use `--no-onnx` to omit it or

@@ -1,10 +1,11 @@
-"""Progress of model downloads, shared through small status files so it outlives the player window.
+"""Download model files and share the progress through small status files, so it outlives the player window.
 
 The download runs in its own process and writes `<settings folder>/downloads/<profile>.json`; any player
 reads those files to show a percentage, also after it was closed and opened again.
 """
 
 import errno
+import hashlib
 import json
 import os
 import socket
@@ -12,8 +13,9 @@ import ssl
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from clipflow.core.files import write_json_atomic
 from clipflow.core.project_folder import settings_file
@@ -47,6 +49,7 @@ class _Download:
         self.thread = threading.Thread(target=self._beat, daemon=True)
 
     def write_status(self, state: str, **extra) -> None:
+        """Write the current byte counts to the status file."""
         done, total = self.done, self.total
         if self.files:
             done += sum(n for n, _ in self.files.values())
@@ -71,13 +74,18 @@ def begin(profile: str) -> None:
 
 
 def progress(done: int, total: int) -> None:
-    """Record bytes of a single-stream download; a no-op outside a reported download."""
+    """Record the bytes of a single-stream download. Does nothing outside a reported download."""
     if _active is not None:
         _active.done, _active.total = done, total
 
 
 def read_bounded(response, size: int) -> bytes:
-    """Read a single-stream response, reporting progress; at most one byte past `size` shows an oversized file."""
+    """Read a single-stream response and report its progress.
+
+    Args:
+        response: Open HTTP response.
+        size: Expected bytes. At most one more is read, which shows an oversized file.
+    """
     chunks, received = [], 0
     while received <= size and (chunk := response.read(min(1 << 20, size + 1 - received))):
         chunks.append(chunk)
@@ -86,8 +94,42 @@ def read_bounded(response, size: int) -> bytes:
     return b"".join(chunks)
 
 
+def stream(url: str, size: int, sha256: str, out: Path, opener: Optional[Callable] = None, *,
+           done: int = 0, total: Optional[int] = None) -> Optional[str]:
+    """Download one file, checking its size and hash.
+
+    Args:
+        url: Address of the file.
+        size: Expected bytes.
+        sha256: Expected hash as hex digits.
+        out: File to write; a failed download leaves a partial one.
+        opener: Replaces `urlopen`, with the same arguments.
+        done: Bytes of earlier files in the same download, for its progress.
+        total: Bytes of the whole download, `size` by default.
+
+    Returns:
+        An error word, or `None` when size and hash match.
+
+    Raises:
+        OSError: The connection failed or the file could not be written.
+    """
+    digest, written = hashlib.sha256(), 0
+    with (opener or urlopen)(Request(url, headers={"User-Agent": "ClipFlow model setup"}), timeout=60) as response, \
+            out.open("wb") as file:
+        while chunk := response.read(1 << 20):
+            written += len(chunk)
+            if written > size:
+                return "too_large"
+            digest.update(chunk)
+            file.write(chunk)
+            progress(done + written, total or size)
+    if written != size:
+        return "incomplete"
+    return None if digest.hexdigest() == sha256 else "checksum_mismatch"
+
+
 def failure(exc: OSError) -> dict:
-    """Report download failures without including URLs, credentials or local paths."""
+    """Describe a failed download without its URL, credentials or local paths."""
     if isinstance(exc, HTTPError):
         exc.close()
         return {"http_status": exc.code}
@@ -108,7 +150,11 @@ def failure(exc: OSError) -> dict:
 
 
 def finish(report: dict) -> None:
-    """Write the final state: `done` when the model is present, otherwise `failed` with a reason."""
+    """Write the final state of the download.
+
+    Args:
+        report: Model report; `status` `present` gives `done`, anything else `failed` with a reason.
+    """
     global _active
     download, _active = _active, None
     if download is None:
@@ -124,7 +170,10 @@ def finish(report: dict) -> None:
 
 
 def read(profile: str) -> Optional[dict]:
-    """The latest status of `profile`; a running one whose process went quiet reads as `stopped`."""
+    """Return the latest status of a download, or `None` without one.
+
+    A running download whose process went quiet reads as `stopped`.
+    """
     return _read_report(_file(profile))
 
 

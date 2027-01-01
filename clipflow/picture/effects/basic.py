@@ -5,11 +5,13 @@ offsets are fractions of the picture's short side unless a parameter says otherw
 from the right.
 """
 
+from collections.abc import Callable
 from functools import lru_cache
 from math import ceil, cos, exp, log2, pi, radians, sin
 
 import cv2
 import numpy as np
+from numpy.typing import ArrayLike
 
 _EDGE = cv2.BORDER_REFLECT_101
 _NOISE = 512
@@ -19,19 +21,20 @@ def _short(image: np.ndarray) -> int:
     return min(image.shape[:2])
 
 
-def _warp(image: np.ndarray, matrix, flags: int = cv2.INTER_LINEAR) -> np.ndarray:
+def _warp(image: np.ndarray, matrix: ArrayLike, flags: int = cv2.INTER_LINEAR) -> np.ndarray:
     return cv2.warpAffine(image, np.asarray(matrix, np.float64), image.shape[1::-1], flags=flags, borderMode=_EDGE)
 
 
-def _pose(image: np.ndarray, scale: float, rotate: float, center: tuple[float, float], x=0.0, y=0.0) -> np.ndarray:
+def _pose(image: np.ndarray, scale: float, rotate: float, center: tuple[float, float], x: float = 0.0,
+          y: float = 0.0) -> np.ndarray:
     """Return the matrix that scales and turns around `center`, then moves by `x`, `y` pixels."""
     height, width = image.shape[:2]
     matrix = cv2.getRotationMatrix2D((center[0] * (width - 1), center[1] * (height - 1)), -rotate, scale)
-    matrix[:, 2] += x, y
+    matrix[:, 2] += np.array((x, y))
     return matrix
 
 
-def _smear(image: np.ndarray, reach: float, step) -> np.ndarray:
+def _smear(image: np.ndarray, reach: float, step: Callable[[float], np.ndarray]) -> np.ndarray:
     """Average evenly spaced poses along a path. Each pass doubles their number, so 64 poses cost 7 warps.
 
     Args:
@@ -47,6 +50,23 @@ def _smear(image: np.ndarray, reach: float, step) -> np.ndarray:
     for move in moves:
         image = cv2.addWeighted(image, 0.5, _warp(image, step(move)), 0.5, 0)
     return image
+
+
+def _streak(image: np.ndarray, dx: float, dy: float) -> np.ndarray:
+    """Average along a mostly horizontal line: slant the picture until the line is level, then box-blur its rows."""
+    height, width = image.shape[:2]
+    span = max(1, round(abs(dx))) | 1
+    slope = dy / dx
+    if abs(slope) * width < 0.5:
+        return cv2.blur(image, (span, 1), borderType=_EDGE)
+    pad = span // 2
+    top = slope * (width + pad) if slope > 0 else -slope * pad
+    rows = height + ceil(abs(slope) * (width + 2 * pad)) + 1
+    flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
+    level = cv2.warpAffine(image, np.array([[1, 0, -pad], [slope, 1, -top - slope * pad]]), (width + 2 * pad, rows),
+                           flags=flags, borderMode=_EDGE)
+    return cv2.warpAffine(cv2.blur(level, (span, 1)), np.array([[1, 0, pad], [-slope, 1, top]]), (width, height),
+                          flags=flags)
 
 
 @lru_cache(maxsize=8)
@@ -76,13 +96,19 @@ def blend(before: np.ndarray, after: np.ndarray, mask: np.ndarray | float) -> np
     return cv2.blendLinear(after, before, weight, 1 - weight)
 
 
-def transform(image, scale=1.0, rotate=0.0, x=0.0, y=0.0, center=(0.5, 0.5)) -> np.ndarray:
+def transform(
+    image: np.ndarray, scale: float = 1.0, rotate: float = 0.0, x: float = 0.0, y: float = 0.0,
+    center: tuple[float, float] = (0.5, 0.5),
+) -> np.ndarray:
     """Zoom, turn and move the picture. Mirrored edges fill the gaps."""
     size = _short(image)
     return _warp(image, _pose(image, scale, rotate, center, x * size, y * size), cv2.INTER_CUBIC)
 
 
-def shake(image, frame: int, amount=0.02, rotate=0.6, speed=0.35, decay=0.0, seed=0) -> np.ndarray:
+def shake(
+    image: np.ndarray, frame: int, amount: float = 0.02, rotate: float = 0.6, speed: float = 0.35,
+    decay: float = 0.0, seed: int = 0,
+) -> np.ndarray:
     """Shake like a hand-held camera, or like an impact when `decay` is above 0.
 
     Args:
@@ -100,7 +126,7 @@ def shake(image, frame: int, amount=0.02, rotate=0.6, speed=0.35, decay=0.0, see
                               size * swing[0], size * swing[1]))
 
 
-def blur(image, radius=0.01) -> np.ndarray:
+def blur(image: np.ndarray, radius: float = 0.01) -> np.ndarray:
     """Soften evenly. `radius` is the Gaussian sigma."""
     sigma = radius * _short(image)
     if sigma < 0.2:
@@ -114,20 +140,29 @@ def blur(image, radius=0.01) -> np.ndarray:
     return cv2.resize(small, (width, height), interpolation=cv2.INTER_LINEAR)
 
 
-def motion_blur(image, length=0.05, angle=0.0) -> np.ndarray:
+def motion_blur(image: np.ndarray, length: float = 0.05, angle: float = 0.0) -> np.ndarray:
     """Smear along a line, for whips, dashes and hits."""
     reach = length * _short(image)
     dx, dy = reach * cos(radians(angle)), reach * sin(radians(angle))
-    return _smear(image, reach, lambda part: [[1, 0, dx * part], [0, 1, dy * part]])
+    if abs(reach) < 0.5:
+        return image.copy()
+    if abs(dy) > abs(dx):
+        return cv2.transpose(_streak(cv2.transpose(image), dy, dx))
+    return _streak(image, dx, dy)
 
 
-def radial_blur(image, zoom=0.1, spin=0.0, center=(0.5, 0.5)) -> np.ndarray:
+def radial_blur(
+    image: np.ndarray, zoom: float = 0.1, spin: float = 0.0, center: tuple[float, float] = (0.5, 0.5),
+) -> np.ndarray:
     """Smear outward by a share of the distance to `center`, around it by `spin` degrees, or both."""
     reach = max(image.shape[:2]) * (abs(zoom) + abs(radians(spin)))
     return _smear(image, reach, lambda part: _pose(image, (1 + zoom) ** part, spin * part, center))
 
 
-def glow(image, strength=0.6, radius=0.03, threshold=0.7, tint=(255, 255, 255)) -> np.ndarray:
+def glow(
+    image: np.ndarray, strength: float = 0.6, radius: float = 0.03, threshold: float = 0.7,
+    tint: tuple[float, float, float] = (255, 255, 255),
+) -> np.ndarray:
     """Let bright areas spill light around them. `tint` is BGR."""
     height, width = image.shape[:2]
     factor = max(1, min(8, int(radius * _short(image) / 3)))
@@ -136,14 +171,14 @@ def glow(image, strength=0.6, radius=0.03, threshold=0.7, tint=(255, 255, 255)) 
     excess = (light.max(axis=2, keepdims=True) - threshold) / max(1 - threshold, 1e-3)
     light *= np.clip(excess, 0, 1) * np.asarray(tint, np.float32) / 255
     sigma = max(radius * _short(image) / factor, 0.3)
-    halo = (cv2.GaussianBlur(light, (0, 0), sigma) + cv2.GaussianBlur(light, (0, 0), sigma / 3)) / 2
+    halo: np.ndarray = (cv2.GaussianBlur(light, (0, 0), sigma) + cv2.GaussianBlur(light, (0, 0), sigma / 3)) / 2
     halo = np.rint(np.clip(halo * strength, 0, 1) * 255).astype(np.uint8)
     halo = cv2.resize(halo, (width, height), interpolation=cv2.INTER_LINEAR)
     # Screen keeps detail in highlights that adding would clip.
     return cv2.add(image, cv2.multiply(halo, cv2.bitwise_not(image), scale=1 / 255))
 
 
-def rgb_split(image, amount=0.006, angle=0.0, radial=False) -> np.ndarray:
+def rgb_split(image: np.ndarray, amount: float = 0.006, angle: float = 0.0, radial: bool = False) -> np.ndarray:
     """Pull red and blue apart along a line, or toward the corners like a cheap lens when `radial`."""
     blue, green, red = cv2.split(image)
     if radial:
@@ -154,7 +189,10 @@ def rgb_split(image, amount=0.006, angle=0.0, radial=False) -> np.ndarray:
     return cv2.merge([_warp(blue, near), green, _warp(red, far)])
 
 
-def grade(image, exposure=0.0, contrast=1.0, saturation=1.0, warmth=0.0, lift=0.0) -> np.ndarray:
+def grade(
+    image: np.ndarray, exposure: float = 0.0, contrast: float = 1.0, saturation: float = 1.0, warmth: float = 0.0,
+    lift: float = 0.0,
+) -> np.ndarray:
     """Set brightness in stops, contrast around middle gray, saturation, warmth from -1 to 1 and raised blacks."""
     if saturation != 1:
         luma = np.array([0.0722, 0.7152, 0.2126])
@@ -166,7 +204,7 @@ def grade(image, exposure=0.0, contrast=1.0, saturation=1.0, warmth=0.0, lift=0.
     return cv2.LUT(image, np.rint(curve.clip(0, 1) * 255).astype(np.uint8)[None])
 
 
-def grain(image, frame: int, amount=0.03, size=1.5) -> np.ndarray:
+def grain(image: np.ndarray, frame: int, amount: float = 0.03, size: float = 1.5) -> np.ndarray:
     """Add film grain that changes on every frame. `size` is in pixels."""
     height, width = image.shape[:2]
     tile = _grain_tile(height, width, float(amount), max(1.0, float(size)))
@@ -174,7 +212,9 @@ def grain(image, frame: int, amount=0.03, size=1.5) -> np.ndarray:
     return cv2.addWeighted(image, 1, tile[y:y + height, x:x + width], 1, -128)
 
 
-def displace(image, frame: int, amount=0.02, scale=0.25, speed=0.01, seed=0) -> np.ndarray:
+def displace(
+    image: np.ndarray, frame: int, amount: float = 0.02, scale: float = 0.25, speed: float = 0.01, seed: int = 0,
+) -> np.ndarray:
     """Bend the picture with moving noise, for heat, water and energy.
 
     Args:
@@ -190,7 +230,7 @@ def displace(image, frame: int, amount=0.02, scale=0.25, speed=0.01, seed=0) -> 
     grid_y, grid_x = np.mgrid[0:rows, 0:columns].astype(np.float32) * (step / max(height, width) * _NOISE)
     drift = speed / span * _NOISE * frame
 
-    def offsets(number, dx, dy):
+    def offsets(number: int, dx: float, dy: float) -> np.ndarray:
         tile = _smooth_noise(seed * 2 + number, cells)
         return cv2.remap(tile, (grid_x + dx) % _NOISE, (grid_y + dy) % _NOISE, cv2.INTER_LINEAR,
                          borderMode=cv2.BORDER_WRAP)

@@ -1,1 +1,1 @@
-"""Editable graphics sources, bundles and HyperFrames renders."""
+"""Start Blender and HyperFrames scenes and turn canvas pages into video."""

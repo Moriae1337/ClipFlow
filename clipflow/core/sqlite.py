@@ -1,6 +1,7 @@
 """SQLite connections and atomic writes."""
 
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -18,8 +19,11 @@ def connect_sqlite(path: Path) -> sqlite3.Connection:
 
 
 @contextmanager
-def atomic_write(connection):
-    """Write atomically without committing an existing transaction."""
+def atomic_write(connection: sqlite3.Connection) -> Iterator[None]:
+    """Write atomically without committing an existing transaction.
+
+    Any exception undoes only the writes made inside the block.
+    """
     if not connection.in_transaction:
         # A write that starts by reading cannot wait for another writer; taking the lock first can.
         connection.execute("BEGIN IMMEDIATE")

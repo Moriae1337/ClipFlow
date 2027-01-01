@@ -65,13 +65,10 @@ def _asset_file(source: Path, suffixes: set[str], message: str) -> Path:
 class Workspace:
     """Resolve local media and allocate new runs without following external links."""
 
-    detached_sfx = False
-
-    def __init__(self, root: Path):
+    def __init__(self, root: Path) -> None:
         self.root = Path(root).resolve(strict=True)
         if not self.root.is_dir():
             raise ValueError("Workspace root must be a directory")
-        self.sfx_index = None  # Search snapshots belong to this session.
 
     def contained(self, path: Path) -> Path:
         """Resolve a path and reject traversal, symlinks, or junctions outside root."""
@@ -144,7 +141,7 @@ class Workspace:
         return source
 
     def audio(self, path: str) -> Path:
-        """Resolve a music source from the audio-file allowlist."""
+        """Resolve an audio source from the audio-file allowlist."""
         return self._media(path, AUDIO_SUFFIXES)
 
     def sound_effect(self, path: str) -> Path:

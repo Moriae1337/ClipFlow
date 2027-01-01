@@ -4,13 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "clipflow"
-version = "0.0.2"
+version = "0.1.0"
 description = "Video editing tools for agents"
 authors = [{ name = "ClipFlow Team" }]
 readme = "README.md"
 requires-python = ">=3.11"  # ONNX Runtime 1.24 has no build for 3.10.
 dependencies = [
-    "numba>=0.58",  # Pixel kernels and compiled expressions.
     "pydantic>=2.0.0",
     "numpy>=1.20.0",
     "opencv-python>=4.8.0",
@@ -29,7 +28,6 @@ dependencies = [
     "onnxruntime>=1.24,<2; sys_platform != 'win32'",
     "tokenizers>=0.19",
     "huggingface-hub>=0.23",
-    "watchdog>=7.1.1",
 ]
 
 [project.optional-dependencies]
@@ -99,14 +97,14 @@ clipflow-mcp = "clipflow.agent.mcp_server:main"
 include = ["clipflow*"]
 
 [tool.setuptools.package-data]
-clipflow = ["sound/bandit_model/LICENSE", "setup/onnx_models.json", "setup/project-agents.md", "setup/INDEX.md", "live/window/clipflow.svg", "live/window/panels/arrow.svg", "live/window/clipflow.ico"]
+clipflow = ["sound/separation/LICENSE-bandit", "setup/onnx_models.json", "setup/project-agents.md", "setup/INDEX.md", "live/window/clipflow.svg", "live/window/ui/arrow.svg", "live/window/clipflow.ico"]
 
 [tool.ruff]
 target-version = "py311"
 line-length = 110
 src = ["clipflow", "tests"]
 # Vendored BandIt inference code stays as upstream wrote it.
-extend-exclude = ["clipflow/sound/bandit_model"]
+extend-exclude = ["clipflow/sound/separation/bandit_model.py"]
 
 [tool.ruff.lint]
 select = [
@@ -141,7 +139,7 @@ ignore_missing_imports = true
 
 # Released model code, kept as published so that its weights load.
 [[tool.mypy.overrides]]
-module = "clipflow.sound.bandit_model.*"
+module = "clipflow.sound.separation.bandit_model"
 ignore_errors = true
 
 [[tool.mypy.overrides]]

@@ -11,6 +11,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
+    QHBoxLayout,
     QLabel,
     QMessageBox,
     QProgressBar,
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from clipflow import __version__
 from clipflow.live.edits.projects import agent_seen, working
-from clipflow.live.window.background import Background
+from clipflow.live.window.ui.widgets import Background
 from clipflow.setup.updates import RELEASES, Release, download, install_windows, latest, verify_package
 
 if TYPE_CHECKING:
@@ -49,16 +50,16 @@ class Updates(QDialog):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         self.auto = QCheckBox("Check for updates daily")
-        self.auto.setChecked(cast(bool, self.settings.value("automatic", True, type=bool)))
+        self.auto.setChecked(bool(self.settings.value("automatic", True, type=bool)))
         self.auto.toggled.connect(self._automatic)
         self.fetch = QCheckBox("Download new versions in the background")
-        self.fetch.setChecked(cast(bool, self.settings.value("download", False, type=bool)))
+        self.fetch.setChecked(bool(self.settings.value("download", False, type=bool)))
         self.fetch.setEnabled(self.auto.isChecked())
         self.fetch.toggled.connect(lambda enabled: self.settings.setValue("download", enabled))
         self.notice = QPushButton("Update available")
         self.notice.clicked.connect(self.open)
         self.notice.hide()
-        window.header.layout().insertWidget(1, self.notice)
+        cast(QHBoxLayout, window.header.layout()).insertWidget(1, self.notice)
         self.bar = QProgressBar()
         self.bar.hide()
         self.progress.connect(self.bar.setValue)
@@ -110,7 +111,7 @@ class Updates(QDialog):
         # Recheck pending updates after a restart so the notification isn't lost for a day.
         self.settings.remove("checked")
         self.timer.start(86_400_000)
-        previous = cast(str, self.settings.value("package", "", type=str))
+        previous = str(self.settings.value("package", "", type=str))
         if previous and self.settings.value("digest") == release.sha256:
             path = Path(previous)
             if path.is_absolute() and path.name == release.name and path.is_file():

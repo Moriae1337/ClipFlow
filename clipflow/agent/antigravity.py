@@ -26,7 +26,7 @@ def handle(root: Path, data: dict) -> dict:
 
     run = digest_json(["antigravity", conversation])
     if start:
-        descriptions.turn_started(root, run, track_components=True)
+        descriptions.turn_started(root, run, always=True)
         return {}
     turn = descriptions.finish_turn(root, run)
     if turn is None:

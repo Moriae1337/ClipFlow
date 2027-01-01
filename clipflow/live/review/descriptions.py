@@ -12,18 +12,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from clipflow.core.file_lock import file_lock
-from clipflow.core.files import write_json_atomic
-from clipflow.live.edits.identity import revision_key
+from clipflow.core.files import file_lock, write_json_atomic
+from clipflow.live.edits.versions import revision_key, session_files
 
 MIN_CHARS, MAX_CHARS = 15, 600
 HINT = 'what changed, where (seconds) and why, e.g. "Warmer grade on faces at 2.0-4.5s so the eyes read."'
 TURNS_KEPT = 50
-_CLOCK_SLOP = 0.016 if os.name == "nt" else 0
+_CLOCK_SLOP = 0.016 if os.name == "nt" else 0  # Seconds by which a Windows file time can lag the clock.
 
 
 @dataclass(frozen=True)
 class Turn:
+    """When a turn began and the versions already published within the same clock tick."""
+
     started: float
     existing: frozenset[str]
 
@@ -72,49 +73,38 @@ def _load(root: Path) -> dict:
         return {}
 
 
-def turn_started(root: Path, run: str, *, track_components=False) -> None:
+def turn_started(root: Path, run: str, *, always: bool = False) -> None:
     """Remember when a turn began, so its Stop event checks only versions published since.
 
-    Command hooks also need the start time for Library checks across processes.
+    Args:
+        always: Also record a turn without a Live folder; command hooks need its start for the Library offer.
     """
-    if not track_components and not _live_folders(root):
+    if not always and not _live_folders(root):
         return
     with file_lock(_turns(root), "turns", wait_seconds=1):
         turns = _load(root)
         started = time.time()
-        existing = []
-        # Windows can give two successive publications the same timestamp.
-        # Keep only revision keys close enough to cross the turn boundary.
-        if _CLOCK_SLOP:
-            for folder in _live_folders(root):
-                try:
-                    with os.scandir(folder) as entries:
-                        for entry in entries:
-                            if (entry.name.lower().endswith(".mp4") and entry.is_file(follow_symlinks=False)
-                                    and entry.stat().st_mtime >= started - _CLOCK_SLOP):
-                                existing.append(revision_key(Path(entry.path)))
-                except OSError:
-                    continue
-        turns[run] = dict(started=started, asked=False, existing=existing)
+        # Two versions on both sides of the turn's start can share a file time, so remember the earlier ones.
+        existing = [revision_key(path) for path in _published(root, started - _CLOCK_SLOP)] if _CLOCK_SLOP else []
+        turns[run] = dict(started=started, existing=existing)
         kept = sorted(turns.items(), key=lambda item: item[1].get("started", 0))[-TURNS_KEPT:]
         write_json_atomic(_turns(root), dict(kept))
 
 
 def _live_folders(root: Path) -> list[Path]:
     """The workspace's Live folder and those of projects inside it, as the Projects tab lists them."""
-    folders = [root / "output" / "live", *(root / "output").glob("*/output/live")]
+    output = root / "output"
+    folders = [output / "live", *output.glob("*/output/live"), *output.glob("work/*/output/live")]
     return [folder for folder in folders if folder.is_dir() and not folder.is_symlink()]
 
 
-def undescribed(root: Path, since: float) -> list[Path]:
-    """Return versions published at or after `since` without a description."""
-    from clipflow.live.edits.versions import session_files
-
-    found: list = []
+def _published(root: Path, since: float) -> list[Path]:
+    """Return versions published at or after `since`, in Unix seconds."""
+    found: list[Path] = []
     for folder in _live_folders(root):
         try:
             found.extend(path for path in session_files(folder).values()
-                         if path.stat().st_mtime >= since and read(path) is None)
+                         if path.stat().st_mtime >= since)
         except OSError:
             continue
     return found
@@ -127,7 +117,7 @@ def finish_turn(root: Path, run: str) -> Optional[Turn]:
     with file_lock(_turns(root), "turns", wait_seconds=1):
         turns = _load(root)
         turn = turns.pop(run, None)
-        if not turn or turn.get("asked"):
+        if not turn:
             return None
         write_json_atomic(_turns(root), turns)
         return Turn(float(turn["started"]), frozenset(turn.get("existing", ())))
@@ -137,8 +127,8 @@ def stop_reason(root: Path, turn: Optional[Turn]) -> dict:
     """Ask for descriptions still missing from this turn."""
     if turn is None:
         return {}
-    missing = [path for path in undescribed(root, turn.started - _CLOCK_SLOP)
-               if not turn.existing or revision_key(path) not in turn.existing]
+    missing = [path for path in _published(root, turn.started - _CLOCK_SLOP)
+               if read(path) is None and revision_key(path) not in turn.existing]
     if not missing:
         return {}
     names = ", ".join(path.relative_to(root).as_posix() for path in missing[:8])

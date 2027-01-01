@@ -2,18 +2,23 @@
 
 import json
 import sqlite3
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from functools import partial
+from pathlib import Path
+from typing import Literal, Optional
 from uuid import uuid4
 
 from clipflow.core import project_folder
 from clipflow.core.files import digest_json, direct
 from clipflow.core.paths import library_root
-from clipflow.editing import components
+from clipflow.core.workspace import Workspace
+
+Item = tuple[dict[str, str], Callable[[], object]]  # Kind and title to show, and how to save it.
 
 
 @contextmanager
-def _open_offers(workspace):
+def _open_offers(workspace: Workspace) -> Iterator[sqlite3.Connection]:
     """Keep pending offers and identities in the workspace database."""
     path = workspace.contained(workspace.root / "output" / "mcp" / "visual-reviews.sqlite3")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -23,64 +28,35 @@ def _open_offers(workspace):
         yield db
 
 
-def _locations(ws):
-    for key, folder in components.FOLDERS.items():
-        yield components.KINDS[key], ws.root, f".clipflow-library/{folder}/*.json"
-    yield "Visual recipe", ws.root, ".clipflow-recipes/*.recipe.json"
+def _locations(ws: Workspace) -> Iterator[tuple[str, Path, str]]:
     yield "Python VFX", ws.root, ".clipflow-library/vfx/custom/*/manifest.json"
     overlays, _ = project_folder.local_media(ws.root, "overlays")
-    for movie in ("overlay.mov", "title.mov", "graphic.mov"):
-        yield "Overlay", overlays, f"custom/*/*/{movie}"
+    yield "Overlay", overlays, "custom/*/*/graphic.mov"
     yield "Pixabay", overlays, "pixabay/*/clip.mp4"
-    sounds, _ = project_folder.local_media(ws.root, "sfx")
-    yield "SFX", sounds, "custom/*/*.wav"
-    yield "SFX", ws.root, "output/mcp/custom-sfx-*/sfxs/*.wav"
 
 
-def _candidate(ws, kind, root, path):
-    if kind in components.KINDS.values():
-        key = next(key for key, label in components.KINDS.items() if label == kind)
-        ref = key + ":" + path.stem
-        if library_root() and not components.available(ws, ref, True):
-            preset = components.read(ws, ref, False)
-            return preset.name, ref, partial(components.publish, ws, ref)
-        return None
+def _candidate(ws: Workspace, kind: str, root: Path,
+               path: Path) -> Optional[tuple[str, str, Callable[[], object]]]:
+    """Return the title, revision and publisher of a new component, or None if there is nothing to offer."""
     if kind in ("Overlay", "Pixabay"):
         from clipflow.picture.overlays.packages import project_overlay
 
         relative = path.relative_to(root)
         title, revision = project_overlay(ws, relative)
         return title, revision, partial(project_overlay, ws, relative, publish_revision=revision)
-    if kind == "SFX":
-        from clipflow.sound.sfx.custom import publish_sfx
+    from clipflow.picture.effects.custom_library import CustomVFXLibrary
 
-        folder, prefix = project_folder.local_media(ws.root, "sfx")
-        reference = (path.relative_to(root).as_posix() if path.is_relative_to(ws.root / "output" / "mcp")
-                     else prefix + "/" + path.relative_to(folder).as_posix())
-        info = publish_sfx(ws, reference, personal=True, check_only=True)
-        if info["status"] == "new":
-            return info["title"], info["sha256"], partial(publish_sfx, ws, reference, personal=True)
-    elif kind == "Python VFX":
-        from clipflow.picture.effects.python.python_library import CustomVFXLibrary
-
-        vfx = CustomVFXLibrary(root)
-        slug = path.parent.name
-        if library_root() and slug not in vfx.list_packages(personal=True):
-            info = vfx.inspect(slug)
-            revision = info["revision"]
-            return info["name"], revision, partial(vfx.publish, slug, revision=revision)
-    elif kind == "Visual recipe":
-        from clipflow.picture.effects import custom_recipes, personal
-
-        revision = path.name.removesuffix(".recipe.json")
-        if library_root() and revision not in personal.keys():
-            key = "custom:" + revision
-            title = custom_recipes.load_recipe(ws, key).name
-            return title, revision, partial(custom_recipes.publish_visual, ws, dict(recipe_id=key, description=title))
+    library = CustomVFXLibrary(root)
+    slug = path.parent.name
+    if library_root() and slug not in library.list_packages(personal=True):
+        info = library.inspect(slug)
+        revision = info["revision"]
+        return info["name"], revision, partial(library.publish, slug, revision=revision)
+    return None
 
 
-def _collect(ws, since):
-    found = {}
+def _collect(ws: Workspace, since: int) -> dict[str, Item]:
+    found: dict[str, Item] = {}
     for kind, root, pattern in _locations(ws):
         for path in sorted(root.glob(pattern)):
             try:
@@ -89,7 +65,7 @@ def _collect(ws, since):
                 item = _candidate(ws, kind, root, path)
                 if item:
                     title, revision, save = item
-                    key = digest_json([kind, str(ws.root if kind == "SFX" else root), revision])
+                    key = digest_json([kind, str(root), revision])
                     found.setdefault(key, (dict(kind=kind, title=title), save))
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
                 continue
@@ -102,7 +78,7 @@ STOP_REASON = (
 )
 
 
-def attach(ws, since, *, check_only=False):
+def attach(ws: Workspace, since: int, *, check_only: bool = False) -> dict:
     """Offer each revision once. A Stop hook can check for new items without claiming them."""
     try:
         found = _collect(ws, since)
@@ -132,7 +108,7 @@ def attach(ws, since, *, check_only=False):
         return dict(library_error="Library suggestions unavailable.")
 
 
-def resolve(ws, offer_id: str, selection):
+def resolve(ws: Workspace, offer_id: str, selection: Literal["all", "skip"] | list[int]) -> dict:
     """Rebuild trusted publishers from local packages, never from client paths."""
     with _open_offers(ws) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='library_offers'").fetchone():
@@ -158,13 +134,4 @@ def resolve(ws, offer_id: str, selection):
             saved.append(dict(number=number, **item))
         except (OSError, ValueError, KeyError, RuntimeError):
             unavailable.append(number)
-    result = dict(saved=saved, unavailable=unavailable, skipped=len(keys) - len(numbers))
-    if any(item["kind"] == "SFX" for item in saved):
-        from clipflow.core.workspace import SHARED_SFX
-        from clipflow.sound.sfx.sound_cues import index_sfx
-
-        try:
-            result["sound_index"] = index_sfx(ws, [SHARED_SFX], "refresh")["state"]
-        except (OSError, ValueError, RuntimeError, sqlite3.Error):
-            result["sound_index"] = "unavailable"
-    return result
+    return dict(saved=saved, unavailable=unavailable, skipped=len(keys) - len(numbers))

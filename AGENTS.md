@@ -7,11 +7,19 @@ edit [the project template](clipflow/setup/project-agents.md) or the [script gui
 
 - Find the owning feature in the [package map](clipflow/README.md). Update the map when a listed module moves.
 - Keep small helpers with their caller. Split modules by responsibility before they reach 1,500 lines.
-  Remove unreachable code. Introduce a shared abstraction only when callers share the same behavior.
-- Import directly from the defining module. Follow the [layer order](tests/contracts/test_feature_architecture.py)
+  Introduce a shared abstraction only when callers share the same behavior.
+- Always delete redundant or unused code in the area you change. Check callers first.
+  Remove obsolete branches, wrappers and fixtures along with the code they served.
+  Keep compatibility code only when an active requirement depends on it.
+- Import directly from the defining module. Follow the [layer order](tests/core/test_architecture.py)
   even for local imports. Keep `core.contracts` independent of features.
 - Compose features in `agent`. Only entry points import `agent.mcp`. Keep each source feature's models
   and decoders behind its own public operations.
+- Keep two workflows for editing agents. Use MCP for Library search, media preparation and Live feedback.
+  `edit_visuals.prepare_video` prepares silent footage. Use Python (`import clipflow as cf`) for the cut,
+  effects, mixing and export. Package reusable components locally. Use the Library offer from
+  `review_edit.workflow` to share only the user's selection. Expose existing operations
+  through [the package](clipflow/__init__.py). Keep internal imports pointed at the defining modules.
 - Extend existing MCP operations where possible. Clients without native audio or video must still be
   able to inspect evidence, make edits and request checks.
 
@@ -42,12 +50,26 @@ edit [the project template](clipflow/setup/project-agents.md) or the [script gui
 
 ## Media and services
 
-- Use [`temporary_work(workspace)`](clipflow/README.md#temporary-files) from `clipflow.editing.scratch`
-  for disposable files. Set isolated workers' `CLIPFLOW_CACHE_DIR` to `tmp / "cache"` and wait for
-  workers before cleanup. Keep originals, scripts, revision dependencies and deliverables outside.
+- Put disposable files in `StagingDirectory("output", ".tmp-")` from `clipflow.core.files`. Set isolated
+  workers' `CLIPFLOW_CACHE_DIR` to a `cache` folder inside it and wait for workers before cleanup. Keep originals,
+  scripts, revision dependencies and deliverables outside.
 - Check `context.services` in `clipflow doctor` before requesting credentials. A sandbox or another
   user profile can hide saved keys. Distinguish configured services from verified access.
   For an authorized Fish Audio check use `search_online(action="fish_status", options={})`. Never print secrets.
+
+## Basic effects and sounds
+
+Agents get ten effects in [basic.py](clipflow/picture/effects/basic.py) (`clipflow.fx`) and ten sounds in
+[effects.py](clipflow/sound/effects.py) (`clipflow.sfx`). For existing audio, use the five processors in [processing.py](clipflow/sound/processing.py) (`clipflow.afx`). They preserve duration and channel count. Agents write anything else in the same form.
+
+- Keep ten in each set. Improve a member before replacing it. Add one only in place of a weaker one, when edit
+  scripts keep rewriting it by hand, and ask the user first.
+- Keep the form. Effects take and return BGR uint8 with sizes as fractions of the short side. Sounds return
+  48 kHz float32 stereo peaking at 0.5. Both repeat exactly for the same frame or seed and never change their input.
+- Run `python benchmarks/basic_effects.py` and `python benchmarks/basic_sfx.py` before and after a change. Stay within
+  20 ms per 1080p frame, 70 ms for long smears and 100 ms per sound. Compare a faster version with an exact slow one.
+- Look at an effect in motion on real footage. Listen to a sound, or give the user a WAV and say you could not hear it.
+- Update `EXAMPLES`, the tests and the lists in `clipflow-performance` together. Live and `effect_index` read `EXAMPLES`.
 
 ## Editing skills
 

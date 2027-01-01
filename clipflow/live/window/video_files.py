@@ -1,13 +1,17 @@
 """Open a video of the user as a new edit, and save a version where the user wants it."""
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QStandardPaths
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from clipflow.live.edits.versions import file_name, save_copy
-from clipflow.live.window.panels.notes import version_label
+from clipflow.live.window.ui.widgets import version_label
 from clipflow.setup import settings
+
+if TYPE_CHECKING:
+    from clipflow.live.window.main import LiveWindow
 
 
 class VideoFiles:
@@ -17,12 +21,13 @@ class VideoFiles:
         save_folder: Where the last version was saved in this window.
     """
 
-    def __init__(self, window):
+    def __init__(self, window: "LiveWindow") -> None:
         self.window = window
         self.open_folder = ""
         self.save_folder = ""
 
-    def choose(self):
+    def choose(self) -> None:
+        """Ask for a video and open it."""
         if self.window.note_panel.writing:
             return
         path, _ = QFileDialog.getOpenFileName(self.window, "Open a video", self.open_folder,
@@ -30,7 +35,8 @@ class VideoFiles:
         if path:
             self.open(path)
 
-    def open(self, path: str, confirm: bool = True):
+    def open(self, path: str, confirm: bool = True) -> None:
+        """Start an edit from a video."""
         if self.window.note_panel.writing:
             return
         if self.window.items and confirm:
@@ -40,7 +46,7 @@ class VideoFiles:
                 "The current versions and notes stay in Projects.")
             if answer != QMessageBox.StandardButton.Yes:
                 return
-        self.window.player.media.pause()
+        self.window.player.pause()
         self.window.latest.setChecked(True)
         self.window.status.setText("Preparing video...")
         request = dict(action="open", path=path, folder=self.window.session.folder)
@@ -50,11 +56,11 @@ class VideoFiles:
             if panel := self.window.panels.shown():
                 self.window.panels.toggle(panel)
             self.window.show_message(f"Opened {result['opened']}")
-            self.window.refresh()
+            self.window.project.refresh()
 
         self.window.request(request, opened)
 
-    def save(self):
+    def save(self) -> None:
         """Copy the version on screen, unchanged, to where the user wants it."""
         if self.window.current is None:
             self.window.show_message("No version to save yet.")

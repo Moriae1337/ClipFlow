@@ -6,10 +6,12 @@ The environment always wins, so CI, agents and existing setups keep working unch
 import json
 import os
 import stat
+from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 from threading import Lock
-from typing import MutableMapping, Optional
+from urllib.parse import urlencode
 
+from clipflow import __version__
 from clipflow.core.files import write_json_atomic
 from clipflow.core.project_folder import settings_file
 
@@ -27,17 +29,26 @@ NAMES = {key: label for key, label, _ in KEYS}
 USES = dict(PIXABAY_API_KEY="stock overlays, video, images", ELEVENLABS_API_KEY="voice-over (text to speech)",
             GEMINI_API_KEY="voice-over (text to speech)", FISH_API_KEY="voice-over (text to speech)",
             FREESOUND_API_KEY="sound effects library")
+# Service: host, read-only path, header that takes the key and a field of a good answer.
+_CHECKS = {
+    "ELEVENLABS_API_KEY": ("api.elevenlabs.io", "/v2/voices?page_size=1", "xi-api-key", "voices"),
+    "GEMINI_API_KEY": ("generativelanguage.googleapis.com", "/v1beta/models?pageSize=1", "x-goog-api-key", "models"),
+    "FISH_API_KEY": ("api.fish.audio", "/wallet/self/api-credit", "Authorization", ""),
+    "FREESOUND_API_KEY": ("freesound.org", "/apiv2/search/text/?query=rain&page_size=1", "Authorization", "results"),
+    "PIXABAY_API_KEY": ("pixabay.com", "/api/videos/?per_page=3", "", "hits"),
+    "openverse": ("api.openverse.org", "/v1/audio/?q=rain&page_size=1", "", "results"),
+}
 _applied: dict[str, str] = {}
 _lock = Lock()
 
 
 def file() -> Path:
-    """The fallback file, beside settings.json so tests and portable setups move both."""
+    """Return the fallback file, beside settings.json so tests and portable setups move both."""
     return settings_file().parent / "secrets.json"
 
 
 def _keyring():
-    """The system credential store, or None when there is none (headless Linux, Docker, no package)."""
+    """Return the system credential store, or `None` without one (headless Linux, Docker, no package)."""
     try:
         import keyring
         from keyring.backends import fail
@@ -51,7 +62,7 @@ def _keyring():
 
 
 def store_name() -> str:
-    """Where a new key would go, in plain words."""
+    """Return where a new key would go, in plain words."""
     store = _keyring()
     if store is None:
         return f"a file only you can read ({file()})"
@@ -94,13 +105,21 @@ def _remove_file_key(key: str) -> None:
 
 
 def get(key: str) -> tuple[str, str]:
-    """The stored key and where it is: "keyring", "file" or "" when none is stored."""
+    """Return a stored key and where it is.
+
+    Returns:
+        The key and `keyring` or `file`; both are empty when none is stored.
+    """
     value, source = _lookup(key)
     return value, source if value else ""
 
 
 def _lookup(key: str) -> tuple[str, str]:
-    """Distinguish a failed read from an empty store."""
+    """Find a stored key, telling a failed read from an empty store.
+
+    Returns:
+        The key and `keyring` or `file`, or an empty key and `missing`, `not_visible` or `unavailable`.
+    """
     store = _keyring()
     state = "not_visible" if os.name == "nt" else "missing"
     if store is not None:
@@ -119,7 +138,16 @@ def _lookup(key: str) -> tuple[str, str]:
 
 
 def save(key: str, value: str) -> str:
-    """Store a key; returns "keyring" or "file". Saving in the keyring removes any copy in the file."""
+    """Store a key in the credential store, or in the owner-only file without one.
+
+    Saving in the credential store removes any copy in the file.
+
+    Returns:
+        `keyring` or `file`.
+
+    Raises:
+        ValueError: The name is unknown, the key has spaces or is too long, or the secrets file is invalid.
+    """
     if key not in NAMES:
         raise ValueError("Unknown key.")
     value = value.strip()
@@ -141,7 +169,11 @@ def save(key: str, value: str) -> str:
 
 
 def remove(key: str) -> None:
-    """Forget a key in both places. A value set in the environment is not touched."""
+    """Forget a key in both places. A value set in the environment is not touched.
+
+    Raises:
+        ValueError: The name is unknown or the secrets file is invalid.
+    """
     if key not in NAMES:
         raise ValueError("Unknown key.")
     store = _keyring()
@@ -153,30 +185,18 @@ def remove(key: str) -> None:
     _remove_file_key(key)
 
 
-def apply(environ: Optional[MutableMapping[str, str]] = None) -> list[str]:
-    """Fill unset key variables from the stores. Existing environment values always win."""
-    if environ is None or environ is os.environ:
-        return _sync()[0]
-    added = []
-    for key in NAMES:
-        if not environ.get(key) and (value := get(key)[0]):
-            environ[key] = value
-            added.append(key)
-    return added
-
-
 def outside(environ: dict[str, str]) -> dict[str, str]:
-    """Leave out the keys this process filled from its stores, for a program that reads them itself."""
+    """Return the variables without the keys this process filled, for a program that reads them itself."""
     return {k: v for k, v in environ.items() if v != _applied.get(k)}
 
 
 def refresh() -> dict[str, dict[str, str]]:
-    """Reload saved credentials and return only provider state and source."""
-    return _sync()[1]
+    """Fill unset key variables from the stores. Existing environment values always win.
 
-
-def _sync():
-    added, services = [], {}
+    Returns:
+        The `state` and `source` of each service, never a key.
+    """
+    services = {}
     with _lock:
         for key in NAMES:
             current = os.environ.get(key)
@@ -188,18 +208,17 @@ def _sync():
                 if value:
                     if value != current:
                         os.environ[key] = value
-                        added.append(key)
                     _applied[key] = value
                 elif _applied.pop(key, None) is not None:
                     os.environ.pop(key, None)
             services[key.removesuffix("_API_KEY").lower()] = (
                 dict(state="configured", source=source) if value else dict(state=source)
             )
-    return added, services
+    return services
 
 
 def describe() -> list[dict]:
-    """Rows for the player. Never includes a key itself, only its last four characters."""
+    """Return one row per service for the player, with only the last four characters of its key."""
     rows = []
     for key, label, purpose in KEYS:
         value, where = get(key)
@@ -208,3 +227,42 @@ def describe() -> list[dict]:
         rows.append(dict(key=key, label=label, purpose=purpose, use=USES[key], where=where, environment=bool(outside),
                          tail=shown[-4:] if len(shown) >= 8 else ""))
     return rows
+
+
+def check(key: str) -> str:
+    """Test a service with one read-only request, without following redirects.
+
+    Args:
+        key: Name of the key variable, or `openverse`, which needs no key.
+
+    Returns:
+        A message for the player that never contains the key or a raw error.
+    """
+    host, path, header, field = _CHECKS[key]
+    headers = {"User-Agent": f"ClipFlow/{__version__}"}
+    if key != "openverse":
+        secret = os.getenv(key) or get(key)[0]
+        if not secret or not secret.isascii() or not secret.isprintable():
+            return "Save a valid key first."
+        if header:
+            prefix = {"FISH_API_KEY": "Bearer ", "FREESOUND_API_KEY": "Token "}.get(key, "")
+            headers[header] = prefix + secret
+        else:
+            path += "&" + urlencode({"key": secret})
+    client = HTTPSConnection(host, timeout=8)
+    try:
+        client.request("GET", path, headers=headers)
+        response = client.getresponse()
+        if response.status == 429:
+            return "Request limit reached. Try again later."
+        if response.status in (400, 401, 403):
+            return "Access denied. Check your key and permissions."
+        if response.status == 200:
+            data = json.loads(response.read(512001))
+            if isinstance(data, dict) and (not field or field in data) and "error" not in data:
+                return "Connection successful."
+        return "Could not verify access. Try again later."
+    except (OSError, HTTPException, ValueError):
+        return "Could not reach the service. Check your connection."
+    finally:
+        client.close()

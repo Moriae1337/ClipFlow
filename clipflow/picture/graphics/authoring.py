@@ -2,19 +2,24 @@
 
 import json
 import shutil
+from collections.abc import Sequence
 from fractions import Fraction
 from pathlib import Path, PureWindowsPath
-from typing import Literal
+from typing import Any, Literal
 
 from clipflow.core.files import StagingDirectory, direct
-from clipflow.core.paths import installed_gsap
 from clipflow.core.workspace import Workspace
+from clipflow.picture.graphics.tools import installed_gsap
 
 Engine = Literal["blender", "hyperframes"]
 _ENTRY = {"blender": "scene.py", "hyperframes": "index.html"}
 
 
-def _options(workspace, scene, engine, source_id, width, height, fps, duration_frames, parameters, assets):
+def _options(
+    workspace: str | Path, scene: str, engine: Engine, source_id: str, width: int, height: int, fps: int | Fraction,
+    duration_frames: int, parameters: dict, assets: Sequence[str],
+) -> tuple[Path, dict[str, Any]]:
+    """Check the settings of a scene and return its folder with them."""
     ws = Workspace(Path(workspace))
     root = direct(ws.root / scene)
     if not root.is_relative_to(ws.root) or root == ws.root:
@@ -66,7 +71,8 @@ def prepare_graphics_scene(
     return options
 
 
-def _fill(template: str, **values) -> str:
+def _fill(template: str, **values: object) -> str:
+    """Replace every `@name@` in the template."""
     for name, value in values.items():
         template = template.replace(f"@{name}@", str(value))
     return template

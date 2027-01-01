@@ -1,4 +1,4 @@
-"""Find the files that belong to one edit, and delete an edit or its replaced previews."""
+"""Find the files that belong to one edit, and delete an edit."""
 
 import os
 import re
@@ -11,16 +11,13 @@ from pathlib import Path
 from typing import Callable, Optional, Sequence
 
 from clipflow.core.files import write_json_atomic
-from clipflow.live.edits.identity import VERSIONS, revision_key
-from clipflow.live.edits.projects import OUTPUT_FOLDERS, details, sessions, stored
-from clipflow.live.edits.versions import SESSIONS, file_name, revisions, session_id
+from clipflow.live.edits.projects import OUTPUT_FOLDERS, sessions, stored
+from clipflow.live.edits.versions import SESSIONS, VERSIONS, file_name, revision_key, revisions, session_id
 from clipflow.live.review import feedback as live_feedback
 from clipflow.live.review import journal
 
 # A run of ClipFlow has a folder of its own; shared caches have plain names and never match.
 _RUN = re.compile(r"(?<![A-Za-z0-9-])[A-Za-z][A-Za-z0-9-]*[-_][0-9a-f]{12,32}")
-
-
 _LIMIT = 8_000_000  # Bytes of one text file worth searching for names.
 
 
@@ -86,12 +83,12 @@ def _made(runs: dict[str, Path], folder: Path, started: float) -> set[str]:
     return found
 
 
-def _plans(folder: Path, but: set[str]) -> list[str]:
-    """Read the plans kept beside every version of a Live folder, except the versions in `but`."""
+def _sidecars(folder: Path, but: set[str]) -> list[str]:
+    """Read the JSON files kept beside every version of a Live folder, except the versions in `but`."""
     if not folder.is_dir():
         return []
     mine = {revision_key(path) for key, path in revisions(folder).items() if key in but}
-    # Protect references in any revision sidecar, even when Live no longer reads that format.
+    # Every kind of file counts, because any of them can name a run that its edit still needs.
     paths = []
     for path in folder.glob(".*-*.json"):
         key = path.stem.rsplit("-", 1)[-1]
@@ -100,45 +97,10 @@ def _plans(folder: Path, but: set[str]) -> list[str]:
     return _texts(paths)
 
 
-def remove_old_previews(root: Path, keep: str) -> dict:
-    """Delete the preview videos of the active edit that a finished delivery replaced.
-
-    Only runs made during this edit's recorded calls count, and only if no project, script or note names them.
-    Their plans and reports stay.
-
-    Args:
-        keep: Workspace-relative path of the delivered render, whose own folder stays whole.
-    """
-    folder = root / "output/live"
-    runs = {name: path for name, path in _runs(root).items() if name.startswith("project-")}
-    own = _made(runs, folder, float(details(folder).get("started") or 0)) if runs else set()
-    texts = [path for path in (root / "output/work").rglob("*")
-             if path.suffix in (".json", ".py", ".md", ".txt", ".js", ".html") and path.is_file()]
-    named = _run_names([*_texts(texts), *_plans(folder, set()), keep.replace("\\", "/")])
-    for run in _runs(root).values():
-        others = _texts(list(run.glob("*.json")))
-        named |= _run_names(others) - {run.name}
-    freed, removed, busy = 0, [], []
-    for name in sorted(own - named):
-        # Without a report the render is still running or failed.
-        video = runs[name] / "preview.mp4"
-        if not (runs[name] / "report.json").is_file() or not video.is_file():
-            continue
-        size = video.stat().st_size
-        try:
-            video.unlink()
-        except OSError:
-            busy.append(name)
-            continue
-        freed += size
-        removed.append(name)
-    return dict(removed=len(removed), freed_mb=round(freed / 1e6, 1), **({"in_use": busy} if busy else {}))
-
-
 def working_files(folder: Path, key: str, base: Path, listed: list[dict]) -> Optional[dict]:
     """Find what only this edit uses: its whole folder, or its runs in a workspace shared with other edits.
 
-    A run counts as the edit's own when it was made during one of its recorded agent calls. Anything that a plan,
+    A run counts as the edit's own when it was made during one of its recorded agent calls. Anything that a file,
     a call or a run of another edit names is left out, and so are runs nobody can attribute.
 
     Args:
@@ -158,7 +120,7 @@ def working_files(folder: Path, key: str, base: Path, listed: list[dict]) -> Opt
     if (alone and root.parent in (output, output / "work") and not (root.parent == output and root.name in OUTPUT_FOLDERS)
             and not any(root in other.parents for other in others)):
         place = root.relative_to(base).as_posix()
-        texts = [text for other in others for text in _plans(other, set())]
+        texts = [text for other in others for text in _sidecars(other, set())]
         texts += [files for other in others for *_, files in _calls(other)]
         for other in {base, *(other.parent.parent for other in others)}:
             texts += _texts([path for run in _runs(other).values() for path in run.glob("*.json")])
@@ -169,9 +131,9 @@ def working_files(folder: Path, key: str, base: Path, listed: list[dict]) -> Opt
     own = set(runs) if alone else _made(runs, folder, row["started"])
     if not own:
         return None
-    used = _run_names(_plans(folder, set(row["revisions"])))
+    used = _run_names(_sidecars(folder, set(row["revisions"])))
     for other in others:
-        used |= _run_names(_plans(other, set()))
+        used |= _run_names(_sidecars(other, set()))
     for session, _, _, files in _calls(folder):
         if session != row["started"]:
             used |= set(_RUN.findall(files))

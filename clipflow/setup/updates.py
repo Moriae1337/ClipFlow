@@ -38,6 +38,7 @@ class Release:
 
     @property
     def url(self) -> str:
+        """Address of the installer, built here instead of taken from the release."""
         return f"{RELEASES}/download/v{self.version}/{self.name}"
 
 
@@ -48,7 +49,19 @@ def _version(value: str) -> tuple[int, ...]:
 
 
 def latest(platform: str, current: str = __version__) -> Release | None:
-    """Check GitHub without trusting release-provided URLs or file paths."""
+    """Find a newer stable release without trusting addresses or paths the release provides.
+
+    Args:
+        platform: Key of `PACKAGES`.
+        current: Installed version.
+
+    Returns:
+        The release, or `None` when there is no newer one.
+
+    Raises:
+        OSError: GitHub could not be reached.
+        ValueError: The release has no valid installer for this platform.
+    """
     request = Request(LATEST, headers={"Accept": "application/vnd.github+json", "User-Agent": "ClipFlow"})
     with urlopen(request, timeout=10) as response:
         data = json.loads(response.read(2_000_000))
@@ -74,6 +87,19 @@ def latest(platform: str, current: str = __version__) -> Release | None:
 
 def _transfer(source: BinaryIO, release: Release, stop: Event, progress: Callable[[int], None],
               output: BinaryIO | None = None) -> None:
+    """Check a package against its release, copying it to `output` when given.
+
+    Args:
+        source: Open package.
+        release: Expected size and hash.
+        stop: Cancels the transfer when set.
+        progress: Gets the percentage after each chunk.
+        output: File that receives the bytes.
+
+    Raises:
+        InterruptedError: The transfer was cancelled.
+        ValueError: Size or hash does not match.
+    """
     digest = hashlib.sha256()
     count = 0
     while not stop.is_set():
@@ -95,7 +121,22 @@ def _transfer(source: BinaryIO, release: Release, stop: Event, progress: Callabl
 
 
 def download(release: Release, folder: Path, stop: Event, progress: Callable[[int], None]) -> Path:
-    """Publish only verified packages in a fresh folder, preserving existing downloads."""
+    """Download a package into a fresh folder and publish it only when verified.
+
+    Args:
+        release: Package to download.
+        folder: Parent of the fresh folder; earlier downloads in it are kept.
+        stop: Cancels the download when set.
+        progress: Gets the percentage after each chunk.
+
+    Returns:
+        The path of the installer.
+
+    Raises:
+        InterruptedError: The download was cancelled.
+        OSError: The connection failed or the file could not be written.
+        ValueError: Size or hash does not match.
+    """
     folder.mkdir(parents=True, exist_ok=True)
     destination = folder / f"ClipFlow-{uuid4().hex[:12]}"
     destination.mkdir(mode=0o700)
@@ -113,14 +154,25 @@ def download(release: Release, folder: Path, stop: Event, progress: Callable[[in
 
 
 def verify_package(package: Path, release: Release, stop: Event) -> Path:
-    """Revalidate a previous download before presenting it as ready."""
+    """Check an earlier download again before presenting it as ready, and return its path.
+
+    Raises:
+        InterruptedError: The check was cancelled.
+        ValueError: Size or hash does not match.
+    """
     with package.open("rb") as source:
         _transfer(source, release, stop, lambda _: None)
     return package
 
 
 def install_windows(package: Path, release: Release, stop: Event) -> None:
-    """Recheck the installer under a read lock and start the interactive upgrade."""
+    """Check the installer under a read lock and start the interactive upgrade.
+
+    Raises:
+        InterruptedError: The check was cancelled.
+        OSError: This is not Windows.
+        ValueError: Size or hash does not match.
+    """
     if sys.platform != "win32":
         raise OSError("This installer requires Windows.")
 

@@ -3,6 +3,7 @@
 import json
 import sys
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Optional
@@ -13,7 +14,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from clipflow.live import presence
 
 
-def _allow_foreground(socket: QLocalSocket):
+def _allow_foreground(socket: QLocalSocket) -> None:
     """Pass the launcher's permission to take focus to the Windows player."""
     if sys.platform != "win32":
         return
@@ -45,7 +46,7 @@ def forward(folder: Optional[Path]) -> int:
     return 0
 
 
-def _receive(socket: QLocalSocket, activate: Callable[[Optional[Path]], bool]):
+def _receive(socket: QLocalSocket, activate: Callable[[Optional[Path]], bool]) -> None:
     def read():
         if not socket.canReadLine():
             return
@@ -67,7 +68,7 @@ def _receive(socket: QLocalSocket, activate: Callable[[Optional[Path]], bool]):
 
 
 @contextmanager
-def listen(activate: Callable[[Optional[Path]], bool]):
+def listen(activate: Callable[[Optional[Path]], bool]) -> Iterator[None]:
     """Accept launches only while holding the profile's exclusive player lock."""
     server = QLocalServer()
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)

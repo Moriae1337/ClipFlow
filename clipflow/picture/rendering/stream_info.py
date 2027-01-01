@@ -1,7 +1,6 @@
 """Inspect video streams without loading the frame renderer."""
 
 import json
-import subprocess
 from pathlib import Path
 
 from clipflow.core import processes
@@ -75,12 +74,3 @@ def has_rotation(stream: dict) -> bool:
 def is_sdr_yuv420p(stream: dict) -> bool:
     """Check the pixel format and exclude PQ and HLG transfer functions."""
     return stream.get("pix_fmt") == "yuv420p" and stream.get("color_transfer") not in {"smpte2084", "arib-std-b67"}
-
-
-def probe_layout(path: str, fields: str) -> subprocess.CompletedProcess:
-    """Probe the first video track, leaving failure reporting to the preview renderer."""
-    entries = f"stream={fields}:stream_side_data=rotation"
-    return processes.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", entries, "-of", "json", path],
-        capture_output=True, text=True, timeout=60,
-    )

@@ -1,18 +1,22 @@
 """Show live revisions in a cross-platform Qt window with sound and exact frame stepping."""
 
 import sys
-from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from PySide6.QtCore import (
-    QEvent,
-    QFileSystemWatcher,
-    QSize,
-    Qt,
-    QTimer,
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer
+from PySide6.QtGui import (
+    QCloseEvent,
+    QDragEnterEvent,
+    QDropEvent,
+    QIcon,
+    QKeyEvent,
+    QPainter,
+    QPaintEvent,
+    QPixmap,
+    QResizeEvent,
+    QShowEvent,
 )
-from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -26,32 +30,25 @@ from PySide6.QtWidgets import (
 )
 
 from clipflow.live import presence
-from clipflow.live.edits.identity import revision_key
-from clipflow.live.edits.versions import session_files
-from clipflow.live.review import file_activity
-from clipflow.live.session.review_session import ReviewSession
-from clipflow.live.soundtrack import loudness
+from clipflow.live.edits.versions import revision_key
+from clipflow.live.media import loudness
+from clipflow.live.session import ReviewSession
 from clipflow.live.window import instance
-from clipflow.live.window.background import Background
-from clipflow.live.window.format_picker import FormatPicker
-from clipflow.live.window.fullscreen import FullScreen
-from clipflow.live.window.icons import icon
 from clipflow.live.window.keyboard import Keyboard, latin_key
-from clipflow.live.window.panel_stack import UNLIT, PanelStack
-from clipflow.live.window.panels.changes_panel import BROAD, ChangePanel
-from clipflow.live.window.panels.compare import Comparison
-from clipflow.live.window.panels.notes import NotePanel, Rail, version_label
-from clipflow.live.window.panels.replay import ReplayPanel
-from clipflow.live.window.panels.sketch_panel import SketchPad
-from clipflow.live.window.playback import app_icon, quiet_ffmpeg
-from clipflow.live.window.player import Player
-from clipflow.live.window.screen import (
-    AgentLine,
-    Screen,
-    SpeedButton,
-    UpwardComboBox,
-)
-from clipflow.live.window.style import (
+from clipflow.live.window.open_project import OpenProject
+from clipflow.live.window.panels.stack import UNLIT, PanelStack
+from clipflow.live.window.player.compare import Comparison
+from clipflow.live.window.player.controls import AgentLine, FormatPicker, SpeedButton, UpwardComboBox
+from clipflow.live.window.player.fullscreen import FullScreen
+from clipflow.live.window.player.player import Player
+from clipflow.live.window.player.rail import Rail
+from clipflow.live.window.player.screen import Screen
+from clipflow.live.window.strips.changes import ChangePanel
+from clipflow.live.window.strips.notes import NotePanel
+from clipflow.live.window.strips.replay import ReplayPanel
+from clipflow.live.window.strips.sketch import SketchPad
+from clipflow.live.window.ui.icons import icon
+from clipflow.live.window.ui.style import (
     AMBER,
     BLUE,
     DIM,
@@ -60,8 +57,8 @@ from clipflow.live.window.style import (
     Wallpaper,
     enable_background_alpha,
 )
+from clipflow.live.window.ui.widgets import Background, PlaybackButton, label, version_label
 from clipflow.live.window.video_files import VideoFiles
-from clipflow.live.window.widgets import PlaybackButton, label
 
 
 class LiveWindow(QWidget):
@@ -72,16 +69,14 @@ class LiveWindow(QWidget):
         items: Every version in the folder, oldest first.
     """
 
-    def __init__(self, folder: Path, tmp: Path, base: Optional[Path] = None, poll_ms: int = 700):
+    def __init__(self, folder: Path, tmp: Path, base: Optional[Path] = None, poll_ms: int = 700) -> None:
         super().__init__()
         # Qt needs the alpha channel before the native window is created.
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self._alpha_ready = False
         self.session = ReviewSession(folder, tmp, base=base)
-        self.viewing = ExitStack()
-        self._register(folder)
         self.items: list[dict] = []
-        self.current: Optional[dict] = None
+        self.current: Any = None  # The version on screen; None while there is none.
         self.meta: Optional[dict] = None
         self.player = Player(self)
         self.files = VideoFiles(self)
@@ -91,6 +86,9 @@ class LiveWindow(QWidget):
         self.decoder = Background(skip_stale=True)
         # Comparing two videos can take seconds and must never queue ahead of a seek.
         self._comparisons = Background(skip_stale=True)
+        self.background = Background()
+        self.hearing = Background(skip_stale=True)
+        self.readers = (self.decoder, self._comparisons, self.hearing)  # Workers that hold a video open.
 
         self.setObjectName("root")
         self.setWindowIcon(app_icon())
@@ -100,32 +98,33 @@ class LiveWindow(QWidget):
         self.resize(1100, 720)
         self._build()
         self.player.connect_view()
-        self._start_watching(poll_ms)
+        self.project = OpenProject(self, poll_ms)
         self.keyboard.bind()
-        self.refresh()
+        self.project.refresh()
         self.updates = None
         if getattr(sys, "frozen", False) and sys.platform in {"win32", "darwin", "linux"}:
             from clipflow.live.window.updates import Updates
 
             self.updates = Updates(self)
 
-    def set_appearance(self, look: Appearance, source: QPixmap):
+    def set_appearance(self, look: Appearance, source: QPixmap) -> None:
         """Keep playback, panels and unsaved notes in place while changing appearance."""
         previous = self.wallpaper.look
         self.wallpaper.update(look, source)
-        if (previous.theme, previous.color, previous.font, previous.size) != (look.theme, look.color, look.font, look.size):
+        if (previous.color, previous.font, previous.size) != (look.color, look.font, look.size):
             look.apply(self)
-            color = self.palette().link().color().name()
+            # Qt may still report the old window palette while applying the new style.
+            color = look.foreground
             self.play.set_colors(color, color)
             self.loop.set_colors(SOFT, color)
             self.comparison.label()
         self.preview_opacity(look.opacity, look.background_opacity)
 
-    def showEvent(self, event):
+    def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
         self._prepare_background()
 
-    def _prepare_background(self):
+    def _prepare_background(self) -> None:
         if self.wallpaper.background_opacity < 100 and not self._alpha_ready:
             try:
                 self._alpha_ready = enable_background_alpha(self)
@@ -135,7 +134,7 @@ class LiveWindow(QWidget):
                 self.wallpaper.background_opacity = 100
                 self.show_message("Background transparency is unavailable on this display.")
 
-    def preview_opacity(self, wallpaper: int, background: int):
+    def preview_opacity(self, wallpaper: int, background: int) -> None:
         """Repaint both layers without changing the saved settings during a drag."""
         self.wallpaper.opacity = wallpaper
         self.wallpaper.background_opacity = background
@@ -145,28 +144,14 @@ class LiveWindow(QWidget):
         for panel in self.panels.made.values():
             panel.update()
 
-    def paintEvent(self, event):
+    def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
         with QPainter(self) as painter:
             self.wallpaper.draw(self, painter)
 
-    def _start_watching(self, poll_ms: int):
-        """Follow new files in the live folder."""
-        self.watcher = QFileSystemWatcher(self)
-        self._scans = Background()  # Settings and directory scans can both wait on external resources.
-        self._scanning = False
-        self._rescan = False
-        self._revision_epoch = 0
-        self._deleting = False
-        self.watcher.directoryChanged.connect(lambda _: self._poll())
-        self._ticks_since_scan = 0
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self._tick)
-        self.timer.start(poll_ms)
-
     # Layout
 
-    def _build(self):
+    def _build(self) -> None:
         """Stack the window: top bar, picture, note and history strips, seek rail and controls."""
         top = self._build_top()
         self._build_stage()
@@ -213,7 +198,7 @@ class LiveWindow(QWidget):
         self.latest = QCheckBox("latest")
         self.latest.setChecked(True)
         self.latest.setToolTip("Follow new renders")
-        self.latest.toggled.connect(lambda on: on and self.select_latest())
+        self.latest.toggled.connect(lambda on: self.select_latest() if on else None)
         self.notes = QPushButton("notes 0")
         self.notes.setToolTip("Review comments (N)")
         self.buttons = {}
@@ -236,7 +221,7 @@ class LiveWindow(QWidget):
             top.addWidget(widget)
         return top
 
-    def _build_stage(self):
+    def _build_stage(self) -> None:
         """Make the picture and the panels that cover it."""
         self.view = Screen()
         self.view.clicked.connect(self._open_if_empty)
@@ -251,20 +236,18 @@ class LiveWindow(QWidget):
         self.grid.setSpacing(4)
         self.grid.addWidget(self.view, 0, 0)
         self.comparison = Comparison(self)
-        self.background = Background()
-        self.hearing = Background(skip_stale=True)
         self.panels = PanelStack(self)
         self.buttons["save"].clicked.connect(self.files.save)
 
-    def _open_if_empty(self):
+    def _open_if_empty(self) -> None:
         if self.current is None:
             self.files.choose()
 
-    def _build_strips(self):
+    def _build_strips(self) -> None:
         """Make the strips under the picture: agent line, notes, changes, replay and the seek rail."""
         self.task = AgentLine()
-        self.task.go.connect(self.follow_agent)
-        self.task.stay.connect(self.continue_here)
+        self.task.go.connect(lambda: self.project.follow_agent())
+        self.task.stay.connect(lambda: self.project.continue_here())
         self.note_panel = NotePanel(self)
         self.notes.clicked.connect(self.note_panel.toggle_notes)
         self.note_panel.finished.toggled.connect(self.draw_rail)
@@ -282,7 +265,7 @@ class LiveWindow(QWidget):
         """Make the playback row."""
         bottom = QHBoxLayout()
         bottom.setContentsMargins(12, 0, 12, 8)
-        color = self.palette().link().color().name()
+        color = self.wallpaper.look.foreground
         self.play = PlaybackButton("play", "pause", ("Play", "Pause"), "Space", (color, color))
         self.play.clicked.connect(self.player.toggle_play)
         self.restart = QPushButton("|<")
@@ -332,7 +315,7 @@ class LiveWindow(QWidget):
     def _build_tools(self) -> None:
         """Make the loop, note and full screen buttons."""
         self.loop = PlaybackButton("loop", "loop", ("Loop the [ ] range", "Stop looping"), "L",
-                                   (SOFT, self.palette().link().color().name()))
+                                   (SOFT, self.wallpaper.look.foreground))
         self.loop.clicked.connect(self.player.toggle_loop)
         self.mark = QPushButton("note")
         self.mark.setStyleSheet(f"color: {BLUE};")
@@ -356,14 +339,13 @@ class LiveWindow(QWidget):
         self.volume.setFixedWidth(80)
         self.volume.valueChanged.connect(lambda v: self.player.audio.setVolume(v / 100))
 
-    def resizeEvent(self, event):
-        if event is not None:
-            super().resizeEvent(event)
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
         self.panels.fit()
 
     # Background work
 
-    def run_job(self, channel: str, work: Callable[[], object], then: Callable[[object], None]) -> None:
+    def run_job(self, channel: str, work: Callable[[], object], then: Callable[[Any], object]) -> None:
         """Queue work; within a channel only the newest request runs and answers."""
         def failed(message):
             if channel == "frame":
@@ -375,62 +357,8 @@ class LiveWindow(QWidget):
 
     # Versions
 
-    def _watch_folder(self):
-        folder = self.session.folder
-        if str(folder) not in self.watcher.directories() and folder.is_dir():
-            self.watcher.addPath(str(folder))
-
-    @staticmethod
-    def _read_versions(folder: Path, viewed: Optional[str]) -> dict[str, Path]:
-        try:
-            return session_files(folder, viewed) if folder.is_dir() else {}
-        except (OSError, ValueError):
-            return {}
-
-    def _tick(self):
-        """Follow notes every tick and back up a working file watcher every seven ticks."""
-        if self._deleting:
-            return
-        self._ticks_since_scan += 1
-        if self._ticks_since_scan >= 7 or str(self.session.folder) not in self.watcher.directories():
-            self._poll()
-        else:
-            self._sync_activity()
-
-    def _poll(self):
-        """Coalesce watcher bursts while a directory scan runs off the UI thread."""
-        if self._deleting:
-            return
-        if self._scanning:
-            self._rescan = True
-            return
-        self._ticks_since_scan = 0
-        self._watch_folder()
-        folder, viewed = self.session.folder, self.session.viewed
-        epoch = self._revision_epoch
-        self._scanning = True
-
-        def finish(files):
-            self._scanning = False
-            if (epoch, folder, viewed) == (self._revision_epoch, self.session.folder, self.session.viewed):
-                if isinstance(files, str):
-                    self.show_message(files)
-                else:
-                    self._apply_versions(files)
-            if self._rescan:
-                self._rescan = False
-                self._poll()
-
-        read = self._read_versions
-        self._scans.call("versions", lambda: read(folder, viewed), finish, finish)
-
-    def refresh(self):
-        """Apply an explicit refresh immediately and discard earlier poll results."""
-        self._revision_epoch += 1
-        self._watch_folder()
-        self._apply_versions(self._read_versions(self.session.folder, self.session.viewed))
-
-    def _apply_versions(self, files: dict[str, Path]):
+    def show_versions(self, files: dict[str, Path]) -> None:
+        """List the published versions, keeping the one on screen unless the newest is followed."""
         ids = list(files)
         if ids != [item["id"] for item in self.items]:
             self.items = [dict(id=key, path=path, name=path.stem.rsplit("-tmp", 1)[0]) for key, path in files.items()]
@@ -443,25 +371,28 @@ class LiveWindow(QWidget):
                 self.select_latest()
             else:
                 self.versions.setCurrentIndex(ids.index(self.current["id"]))
-        self._sync_activity()
+        self.sync_activity()
 
-    def _sync_activity(self):
+    def sync_activity(self) -> None:
+        """Read the agent line, its actions and the notes again."""
         self.task.follow(self.session)
         self.change_panel.load_history()
         self.note_panel.sync()
 
-    def draw_rail(self):
+    def draw_rail(self) -> None:
+        """Pass the notes, the range and the changes of the shown version to the seek rail."""
         times = self.player.frame_times()
         rail = self.seek
         rail.duration = (self.meta or {}).get("duration") or 0.0
         rail.notes = [(times[f], note["status"]) for note in self.note_panel.notes
                       if (f := self.note_panel.note_frame(note)) is not None and 0 <= f < len(times)]
-        rail.range = tuple(times[f] if f is not None and f < len(times) else None for f in self.player.range)
+        first, last = (times[f] if f is not None and f < len(times) else None for f in self.player.range)
+        rail.range = first, last
         shown = not self.change_panel.isHidden() and self.change_panel.changes
-        rail.changes = [(c["start"], c["end"], c["area"] in BROAD) for c in self.change_panel.changes] if shown else []
+        rail.changes = [(c["start"], c["end"]) for c in self.change_panel.changes or ()] if shown else []
         rail.update()
 
-    def _cancel_version_replies(self):
+    def _cancel_version_replies(self) -> None:
         """Discard late results from the old video without interrupting pending writes."""
         self.change_panel.delay.stop()
         self._comparisons.cancel("changes")
@@ -471,7 +402,7 @@ class LiveWindow(QWidget):
         for channel in ("notes", "add", "decision"):
             self.background.cancel(channel)
 
-    def _clear(self):
+    def _clear(self) -> None:
         self._cancel_version_replies()
         self.current = self.meta = None
         if self.note_panel.writing:
@@ -488,11 +419,20 @@ class LiveWindow(QWidget):
         self.status.setText("Waiting for renders")
         self.format.hide()
 
-    def select_latest(self):
+    def unload(self) -> None:
+        """Leave the picture empty and release every version."""
+        if self.comparison.followers:
+            self.comparison.end()
+        self.items, self.player.at = [], 0.0
+        self.versions.clear()
+        self._clear()
+
+    def select_latest(self) -> None:
+        """Open the newest version."""
         if self.items:
             self.select(len(self.items) - 1)
 
-    def select(self, index: int, at: Optional[float] = None):
+    def select(self, index: int, at: Optional[float] = None) -> None:
         """Show version `index` at `at` seconds, or at the current moment."""
         item = self.items[index]
         self.versions.setCurrentIndex(index)
@@ -514,7 +454,7 @@ class LiveWindow(QWidget):
         revision = item["id"]
         self.run_job("load", lambda: self.session.execute(dict(action="load", revision=revision)), self._loaded)
 
-    def _loaded(self, result):
+    def _loaded(self, result: dict) -> None:
         self.meta = result
         if self.comparison.followers:
             self.comparison.label()
@@ -531,28 +471,32 @@ class LiveWindow(QWidget):
         self.full.say(self.versions.currentText())
 
     def version_keys(self) -> dict[str, int]:
+        """Return the keys of the listed versions, oldest first."""
         return {revision_key(item["path"]): index for index, item in enumerate(self.items)}
 
-    def pick_version(self, index: int):
+    def pick_version(self, index: int) -> None:
         """Follow new renders only when the user picks the newest version."""
         if 0 <= index < len(self.items):
             self.latest.setChecked(index == len(self.items) - 1)
             self.select(index)
 
-    def step_version(self, delta: int):
+    def step_version(self, delta: int) -> None:
+        """Open the next or previous version."""
         if not self.items or self.current is None:
             return
         index = max(0, min(len(self.items) - 1, self.versions.currentIndex() + delta))
         self.pick_version(index)
 
-    def show_in_library(self, category: str, title: str, key: str):
+    def show_in_library(self, category: str, title: str, key: str) -> None:
+        """Open the Library at one item."""
         self.panels.toggle("library")
         self.panels["library"].show_item(category, title, key)
 
     def version_index(self, revision: Optional[str]) -> Optional[int]:
+        """Return the place of a version in the list, or None."""
         return next((i for i, item in enumerate(self.items) if item["id"] == revision), None)
 
-    def cycle_version(self, direction: int):
+    def cycle_version(self, direction: int) -> None:
         """Go to the next (1) or previous (-1) version at the same moment, wrapping around the list."""
         if len(self.items) < 2 or not self.meta:
             return
@@ -564,16 +508,16 @@ class LiveWindow(QWidget):
             self.player.carry = (times[first], times[last], self.player.looping)
         self.pick_version(target)
 
-    def dragEnterEvent(self, event):
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
 
-    def dropEvent(self, event):
+    def dropEvent(self, event: QDropEvent) -> None:
         urls = [url for url in event.mimeData().urls() if url.isLocalFile()]
         if urls:
             self.files.open(urls[0].toLocalFile())
 
-    def event(self, event):
+    def event(self, event: Any) -> bool:
         # Tab normally moves keyboard focus; here it walks through the versions.
         if (event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab)
                 and not self.note_panel.writing and not self.panels.shown()):
@@ -597,7 +541,7 @@ class LiveWindow(QWidget):
             self.replay.toggle()
         return True
 
-    def show_transport(self, shown: bool):
+    def show_transport(self, shown: bool) -> None:
         """Show the playback controls, or give their room to the open panel, within one repaint."""
         if self.full.active:
             return  # There they come and go with the pointer.
@@ -606,20 +550,9 @@ class LiveWindow(QWidget):
             self.transport.setVisible(shown)
             layout: Any = self.layout()
             layout.activate()
-            self.resizeEvent(None)
+            self.panels.fit()
             if shown and self.note_panel.writing:
                 self.note_panel.comment.setFocus()
-
-    def _register(self, folder: Path):
-        """Follow project files on screen and keep the workspace open to agent reports."""
-        self.viewing.close()
-        # The workspace's own folder too: looking at another project must not stop the agent's versions there.
-        for watched in {Path(folder).resolve(), self.session.base.resolve() / "output/live"}:
-            try:
-                self.viewing.enter_context(presence.listener(watched))
-            except OSError:
-                pass  # Without it the agent's progress just does not appear live.
-        self.viewing.enter_context(file_activity.watch(Path(folder)))
 
     def activate(self, folder: Optional[Path]) -> bool:
         """Restore the player without disturbing the current edit on a plain relaunch."""
@@ -635,68 +568,19 @@ class LiveWindow(QWidget):
         if shown := self.panels.shown():
             self.panels.toggle(shown)
         if folder != self.session.folder or self.session.viewed is not None:
-            self.show_project(self.session.show(folder, None))
+            self.project.show(self.session.show(folder, None))
         else:
-            self.refresh()
+            self.project.refresh()
         return True
 
-    def _unload_project(self):
-        self._revision_epoch += 1
-        if self.comparison.followers:
-            self.comparison.end()
-        self.items, self.player.at = [], 0.0
-        for path in self.watcher.directories():
-            self.watcher.removePath(path)
-        self.versions.clear()
-        self._clear()
-
-    def delete_current(self, request, finished):
-        """Release open files before moving them and reopen the edit if deletion fails."""
-        if not self.close_strips():
-            finished("Save or cancel the note first.")
-            return
-        self._deleting = True
-        self._unload_project()
-        self.viewing.close()
-        readers = (self.decoder, self._comparisons, self.hearing, self._scans, self.panels["projects"].early)
-
-        def remove():
-            # Windows cannot move a video while a worker still has it open.
-            for reader in readers:
-                if not reader.pool.waitForDone(5000):
-                    raise ValueError("Project files are still in use. Try again shortly.")
-            return self.session.execute(request)
-
-        def done(result):
-            self._deleting = False
-            self._register(self.session.folder)
-            self.refresh()
-            finished(result)
-
-        self.background.call("delete_project", remove, done, done)
-
-    def show_project(self, result):
-        """Another project is now watched: start over with its versions."""
-        self._register(self.session.folder)
-        self.panels.mark_open()
-        self._unload_project()
-        self.refresh()
-        after = {True: " New versions go here.", False: " The agent goes on in its own edit."}
-        self.show_message(f"Opened {result.get('name', 'project')}." + after.get(result.get("destination"), ""))
-        self.setFocus()
-
-    def request(self, request: dict, done, failed=None, *, channel=None):
+    def request(self, request: dict, done: Callable, failed: Optional[Callable] = None, *,
+                channel: Optional[str] = None) -> None:
         """Run a session command in the background, keeping only the latest reply per channel."""
         self.background.call(channel or request["action"], lambda: self.session.execute(request),
                              done, failed or self.show_message)
 
-    def follow_agent(self):
-        self.request(dict(action="follow_agent"), self.show_project, channel="switch")
-
-    def continue_here(self):
-        self.request(dict(action="continue_here"), self.show_project, channel="switch")
-
-    def toggle_on_top(self):
+    def toggle_on_top(self) -> None:
+        """Keep the window above other programs, or stop doing so."""
         pin = Qt.WindowType.WindowStaysOnTopHint
         on = not bool(self.windowFlags() & pin)
         # `setWindowFlag` would replace the native window, which then loses the keyboard and can end up behind others.
@@ -707,7 +591,8 @@ class LiveWindow(QWidget):
         covers = " Make it smaller to see the others." if self.isMaximized() else ""
         self.show_message(f"Always above other windows.{covers} Ctrl+T releases." if on else "No longer on top.")
 
-    def show_message(self, text: str):
+    def show_message(self, text: str) -> None:
+        """Show a short message in the status line, also over a full-screen picture."""
         self.status.setText(text)
         self.full.say(text)
 
@@ -717,7 +602,7 @@ class LiveWindow(QWidget):
 
         QTimer.singleShot(5000, clear)
 
-    def keyPressEvent(self, event):
+    def keyPressEvent(self, event: QKeyEvent) -> None:
         mods, repeat = event.modifiers(), event.isAutoRepeat()
         latin = latin_key(event)
         if self.keyboard.handle_key(event.key(), mods, repeat) or (
@@ -726,18 +611,14 @@ class LiveWindow(QWidget):
         else:
             super().keyPressEvent(event)
 
-    def closeEvent(self, event):
+    def closeEvent(self, event: QCloseEvent) -> None:
         if self.updates is not None:
             self.updates.shutdown()
         self.meta = None
         for follower in self.comparison.followers:
             follower.stop()
         self.full.leave()  # Gives the pointer back.
-        self.timer.stop()
-        self.watcher.blockSignals(True)
-        self._revision_epoch += 1
-        self._rescan = False
-        self._scans.close()
+        self.project.stop()
         self.player.stop()
         self.panels.stop("settings", "projects")
         self.change_panel.delay.stop()
@@ -746,8 +627,27 @@ class LiveWindow(QWidget):
         self.background.close()
         self.hearing.close()
         self.panels.stop("library")
-        self.viewing.close()
+        self.project.viewing.close()
         super().closeEvent(event)
+
+
+def quiet_ffmpeg() -> None:
+    """Silence the FFmpeg copy bundled with Qt, which logs every opened file to the console."""
+    import ctypes
+
+    import PySide6
+
+    root = Path(PySide6.__file__).parent
+    for library in [*root.glob("avutil-*.dll"), *root.glob("Qt/lib/libavutil*")]:
+        try:
+            ctypes.CDLL(str(library)).av_log_set_level(-8)  # AV_LOG_QUIET
+        except (OSError, AttributeError):
+            continue
+
+
+def app_icon() -> QIcon:
+    """Return the ClipFlow icon: a prompt chevron with a cursor, drawn from SVG at every size."""
+    return QIcon(str(Path(__file__).with_name("clipflow.svg")))
 
 
 def run(folder: Optional[Path], base: Optional[Path] = None) -> int:

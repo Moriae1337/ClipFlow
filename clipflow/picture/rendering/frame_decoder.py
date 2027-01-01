@@ -1,18 +1,53 @@
-"""Decode exact source frames and pipe packed frames to FFmpeg."""
+"""Decode exact source frames in seconds from the start of the video."""
 
-import subprocess
-import tempfile
+import json
+from collections.abc import Generator
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import chain
 from math import floor, isfinite
-from typing import TYPE_CHECKING, BinaryIO, Callable, Generator, Iterable, cast
+
+import av
 
 from clipflow.core import processes
-from clipflow.picture.rendering.frame_timeline import SourceVideoClock
+from clipflow.core.files import cached_by_file
 
-if TYPE_CHECKING:
-    from av import VideoFrame
+
+@dataclass(frozen=True)
+class SourceVideoClock:
+    """Origin of the selected video stream in media-clock seconds."""
+
+    start_timestamp: Fraction
+
+    @classmethod
+    def from_source(cls, path: str) -> "SourceVideoClock":
+        """Probe the origin timestamp of the first video stream.
+
+        Raises:
+            RuntimeError: If the probe exits unsuccessfully.
+            ValueError: If the stream has no usable origin timestamp.
+        """
+        return cls(_origin(path))
+
+
+@cached_by_file
+def _origin(path: str) -> Fraction:
+    """Read the presentation time of the first picture in media-clock seconds."""
+    result = processes.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=start_pts,start_time,time_base",
+         "-of", "json", path],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"Could not inspect video timestamps for {path}: {result.stderr.strip()}")
+    try:
+        stream = json.loads(result.stdout)["streams"][0]
+        if stream.get("start_pts") is not None and stream.get("time_base"):
+            return int(stream["start_pts"]) * Fraction(stream["time_base"])
+        return Fraction(stream["start_time"])
+    except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError) as error:
+        raise ValueError(f"No usable video start timestamp for {path}") from error
 
 
 @dataclass(frozen=True)
@@ -20,7 +55,7 @@ class DecodedFrame:
     """A decoded frame with its video-relative timestamp in seconds."""
 
     timestamp: float
-    frame: "VideoFrame"
+    frame: av.VideoFrame
 
 
 def decode_frames(
@@ -39,11 +74,6 @@ def decode_frames(
     """
     if not all(type(t) in (int, float) and isfinite(t) for t in (start, end)) or not 0 <= start < end:
         raise ValueError("Expected finite video times with 0 <= start < end.")
-
-    try:
-        import av
-    except ImportError as exc:
-        raise RuntimeError("Time remapping requires PyAV. Reinstall ClipFlow: uv sync --locked.") from exc
 
     with av.open(path) as container:
         if not container.streams.video:
@@ -92,7 +122,7 @@ def decode_frames(
             yield previous
 
 
-def _timestamp(frame: "VideoFrame", clock: SourceVideoClock) -> float:
+def _timestamp(frame: av.VideoFrame, clock: SourceVideoClock) -> float:
     """Convert frame PTS to seconds relative to the selected video origin."""
     if frame.pts is None or not frame.time_base or frame.time_base <= 0:
         raise ValueError("Missing or invalid frame timestamp.")
@@ -100,79 +130,3 @@ def _timestamp(frame: "VideoFrame", clock: SourceVideoClock) -> float:
     if not isfinite(timestamp):
         raise ValueError("Frame timestamp must be finite.")
     return timestamp
-
-
-def write_frames(
-    stream: BinaryIO,
-    frames: Iterable[DecodedFrame],
-    width: int,
-    height: int,
-) -> int:
-    """Write packed YUV420P frames to FFmpeg."""
-    count = 0
-
-    for item in frames:
-        frame = item.frame
-
-        if (frame.width, frame.height) != (width, height):
-            raise ValueError("Unexpected frame dimensions.")
-
-        pixels = frame.to_ndarray(format="yuv420p")
-        data = pixels.tobytes()
-
-        if stream.write(data) != len(data):
-            raise RuntimeError("Incomplete frame write.")
-
-        count += 1
-
-    return count
-
-
-def raw_video_input(
-    width: int,
-    height: int,
-    fps: int,
-) -> list[str]:
-    """Build FFmpeg arguments for raw video input."""
-    if min(width, height, fps) <= 0 or width % 2 or height % 2:
-        raise ValueError("Invalid YUV420P video parameters.")
-
-    return [
-        "-f",
-        "rawvideo",
-        "-pixel_format",
-        "yuv420p",
-        "-video_size",
-        f"{width}x{height}",
-        "-framerate",
-        str(fps),
-        "-i",
-        "pipe:0",
-    ]
-
-
-def encode_preview(
-    cmd: list[str], write: Callable[[BinaryIO], None], *, mapped: bool
-) -> subprocess.CompletedProcess:
-    """Stream frames to FFmpeg and reap it even if the frame producer fails."""
-    # A file drains diagnostics while FFmpeg waits for more frames.
-    with (
-        tempfile.TemporaryFile() as log,
-        processes.popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log) as process,
-    ):
-        try:
-            with cast(BinaryIO, process.stdin) as stream:
-                write(stream)
-            code = process.wait()
-        except BaseException as exc:
-            process.kill()
-            process.wait()
-            if isinstance(exc, OSError if mapped else BrokenPipeError):
-                log.seek(0)
-                detail = log.read().decode(errors="replace")
-                if mapped:
-                    raise RuntimeError(f"Mapped preview failed: {detail.strip() or exc}") from exc
-                raise RuntimeError(detail or "Effect pipe closed.") from exc
-            raise
-        log.seek(0)
-        return subprocess.CompletedProcess(cmd, code, stderr=log.read().decode(errors="replace"))

@@ -20,7 +20,8 @@ class VFXContext(BaseModel):
     frame_count: int = Field(gt=0)
 
     @model_validator(mode="after")
-    def check_frame(self):
+    def check_frame(self) -> "VFXContext":
+        """Keep the frame inside the effect window."""
         if self.frame >= self.frame_count:
             raise ValueError("Frame lies outside the effect window.")
         return self
@@ -29,11 +30,6 @@ class VFXContext(BaseModel):
     def progress(self) -> float:
         """Return the frame start as a fraction of the full window, in [0, 1)."""
         return self.frame / self.frame_count
-
-    @property
-    def duration_s(self) -> float:
-        """Return the entire window length in seconds."""
-        return self.frame_count / self.fps
 
 
 class VFXParams(BaseModel):
@@ -52,12 +48,4 @@ class RenderFrame(Protocol[_Params]):
 
     def __call__(self, frame: "np.ndarray", context: VFXContext, params: _Params, /) -> "np.ndarray":
         """Return the same shape and dtype. An identity operation may return the input."""
-        ...
-
-
-class GenerateOverlay(Protocol[_Params]):
-    """Generate an independent layer on the local VFX clock without reading a shot."""
-
-    def __call__(self, context: VFXContext, params: _Params, /) -> "np.ndarray":
-        """Return deterministic premultiplied float32 RGBA of shape (height, width, 4)."""
         ...

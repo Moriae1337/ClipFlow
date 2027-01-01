@@ -1,4 +1,4 @@
-"""Locate the shared data folder, models, graphics tools and named assets."""
+"""Locate the shared data folder, models and named assets."""
 
 import os
 from pathlib import Path
@@ -64,40 +64,6 @@ def asset_directory(kind: str) -> Optional[Path]:
     """The shared `kind` folder inside the data folder, or `None` without one."""
     data = data_root()
     return data / DEFAULTS[kind] if data else None
-
-
-def _configured_file(name: str) -> Path:
-    """Resolve an absolute local file configured by the server."""
-    value = os.environ.get(name)
-    if not value:
-        raise ValueError(f"Missing configuration: {name}")
-
-    path = Path(value)
-    if not path.is_absolute():
-        raise ValueError(f"{name} must be an absolute path")
-    if not path.is_file():
-        raise FileNotFoundError(f"Configured file not found: {name}")
-
-    return path.resolve(strict=True)
-
-
-def hyperframes_paths() -> tuple[Path, Path]:
-    """Resolve the configured Node.js and HyperFrames CLI files."""
-    node = _configured_file("CLIPFLOW_NODE_EXE")
-    cli = _configured_file("CLIPFLOW_HYPERFRAMES_CLI")
-    if cli.suffix.lower() not in {".js", ".mjs", ".cjs"}:
-        raise ValueError("Expected a HyperFrames CLI script")
-    return node, cli
-
-
-def installed_gsap() -> Optional[Path]:
-    """Find the GSAP script that is installed beside HyperFrames."""
-    try:
-        _, cli = hyperframes_paths()
-    except (ValueError, OSError):
-        return None
-    script = cli.parents[2] / "gsap/dist/gsap.min.js" if len(cli.parents) > 2 else None
-    return script if script and script.is_file() else None
 
 
 def model_directory(override: Optional[str], default: Path, environ: Optional[Mapping[str, str]] = None) -> Path:

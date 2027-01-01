@@ -1,48 +1,18 @@
 """Inspect local prerequisites without opening model weights."""
 
-import os
 import shutil
-from functools import cache
-from importlib.util import find_spec
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
+from typing import Any
 
-from clipflow.core.contracts.sound.speech import DEFAULT_ASR_MODEL
 from clipflow.core.files import StagingDirectory
-from clipflow.core.paths import model_directory
+from clipflow.core.workspace import Workspace
+from clipflow.setup import features, settings
 
 
-def _file(path: Path) -> str:
-    if not path.is_file():
-        return "missing"
-    return "present" if path.stat().st_size else "empty"
-
-
-def _clap(ws) -> str:
-    from clipflow.sound.sfx.sound_search import model_directory as clap_directory
-
-    folder = clap_directory(ws)
-    if not folder.is_dir():
-        return "missing"
-    entries = list(folder.iterdir())
-    for path in entries:
-        if not path.resolve().is_relative_to(folder):
-            return "invalid_path"
-    return (
-        "present"
-        if any(_file(path) == "present" for path in entries if path.suffix in {".bin", ".safetensors"})
-        else "missing"
-    )
-
-
-def _whisper() -> str:
-    from faster_whisper.utils import download_model
-    from huggingface_hub.errors import LocalEntryNotFoundError
-
-    try:
-        folder = Path(download_model(DEFAULT_ASR_MODEL, local_files_only=True))
-    except LocalEntryNotFoundError:
-        return "missing"
-    return _file(folder / "model.bin")
+def _executables() -> dict:
+    return {name: shutil.which(name) is not None for name in ("ffmpeg", "ffprobe")}
 
 
 def _cuda(backend: str) -> dict:
@@ -56,7 +26,7 @@ def _cuda(backend: str) -> dict:
     return {"device_count": ctranslate2.get_cuda_device_count()}
 
 
-def _inspect(check):
+def _inspect(check: Callable[[], Any]) -> Any:
     try:
         return check()
     except Exception as exc:
@@ -66,31 +36,21 @@ def _inspect(check):
 
 def _blender_status() -> dict:
     """Check local Blender configuration without invoking the renderer."""
-    from clipflow.picture.blender.executable import blender_command, blender_path
+    from clipflow.picture.graphics.tools import blender_command, blender_path
 
     try:
         command = blender_command(blender_path())
     except (OSError, ValueError):
         command = []
-    configured = bool(command)
     return {
-        "configured": configured,
+        "configured": bool(command),
         **({"command": command} if command else {}),
-        "configuration": "CLIPFLOW_BLENDER_EXE",
-        "runtime_verified": False,
-        "cli_render_available": configured and all(shutil.which(cmd) for cmd in ("ffmpeg", "ffprobe")),
-        "preview_available": configured,
-        "entrypoint": "scene.py",
-        "profiles": ["lossless"],
-        "sandboxed": False,
-        "preview_frame_limit": 16,
-        "first_frame": 1,
     }
 
 
 def _hyperframes_status() -> dict:
     """Report graphics configuration without executing scripts."""
-    from clipflow.core.paths import hyperframes_paths, installed_gsap
+    from clipflow.picture.graphics.tools import hyperframes_paths, installed_gsap
 
     try:
         node, cli = hyperframes_paths()
@@ -99,20 +59,34 @@ def _hyperframes_status() -> dict:
         return {
             "configured": False,
             "reason": type(error).__name__ if getattr(error, "filename", None) else str(error),
-            "runtime_verified": False,
         }
     return {
         "configured": True,
-        "runtime_verified": False,
         # Agents run catalog, add, check and snapshot themselves: none of them has a ClipFlow action.
         "command": [str(node), str(cli)],
         **({"gsap": str(gsap)} if gsap else {}),
     }
 
 
-def health_report(ws):
-    """Probe actual output access and installed models without downloading weights."""
+def _model_status(ws: Workspace) -> dict:
+    """Read each model's state and next step from the list that Live shows in Settings."""
+    return {row["id"]: {"state": row["state"], **({"note": row["note"]} if row["note"] else {})}
+            for row in features.describe(settings.describe(ws.root)) if row["model"]}
 
+
+def get_capabilities(ws: Workspace) -> dict:
+    """Report configured programs and local models without running them."""
+    from clipflow.core.workspace import SHARED_SFX, shared_sfx_root
+
+    return {
+        "shared_sfx_folder": _inspect(lambda: SHARED_SFX if shared_sfx_root() else None),
+        "executables": _executables(),
+        "features": {"blender": _blender_status(), "hyperframes": _hyperframes_status(), **_model_status(ws)},
+    }
+
+
+def health_report(ws: Workspace) -> dict:
+    """Also probe output access, graphics cards and model files, without downloading weights."""
     from clipflow.setup.models import model_report
 
     try:
@@ -125,77 +99,9 @@ def health_report(ws):
         writable = True
     except (OSError, ValueError):
         writable = False
-    info = get_capabilities(ws, probe_runtime=True)
-    models = {key: model_report(key, workspace=ws) for key in (
-        "whisper", "semantic", "clap", "sam", "bandit", "demucs", "rife", "film"
-    )}
-    missing = {k: v["missing_modules"] for k, v in info["features"].items() if v.get("missing_modules")}
-    return dict(writable=writable, executables=info["executables"], cuda=info["cuda"],
-                warning=None, models=models, missing_modules=missing, inference_tested=False)
-
-
-def get_capabilities(ws, probe_runtime: bool = False) -> dict:
-    """Report module discovery and local weight files separately from runtime probes."""
-    from clipflow.core.workspace import SHARED_SFX, shared_sfx_root
-    from clipflow.picture.rendering.enhance.interpolation import weights_file
-    from clipflow.picture.segmentation.sam2_backend import MODELS
-    from clipflow.setup.exported import exported
-    from clipflow.sound.bandit import BanditEffectsSeparator
-
-    def sam(filename):
-        root = model_directory(os.environ.get("CLIPFLOW_SAM_DIR"), Path(".clipflow-models/segmentation"))
-        return _file(root / filename)
-
-    # Several features share dependencies. A later report must see newly installed packages.
-    lookup = cache(find_spec)
-
-    def feature(modules, profile=None, **files):
-        found = exported(profile, ws) if profile else []
-        if found:  # An exported model runs without PyTorch.
-            modules, files = ("onnxruntime",), {path.name: lambda p=path: _file(p) for path in found}
-        elif profile and any(lookup(name) is None for name in modules):
-            modules, files = ("onnxruntime",), {f"{profile} (ONNX)": lambda: "missing"}
-        return {
-            "missing_modules": [name for name in modules if lookup(name) is None],
-            "weights": {name: _inspect(check) for name, check in files.items()},
-        }
-
-    whisper = feature(("faster_whisper", "ctranslate2", "onnxruntime"))
-    if probe_runtime and not whisper["missing_modules"]:
-        whisper["weights"][DEFAULT_ASR_MODEL] = _inspect(_whisper)
-    whisper["weights_checked"] = bool(whisper["weights"])
-    hyperframes = _hyperframes_status()
-    return {
-        "shared_sfx_folder": _inspect(lambda: SHARED_SFX if shared_sfx_root() else None),
-        "inference_tested": False,
-        "executables": {name: shutil.which(name) is not None for name in ("ffmpeg", "ffprobe")},
-        "features": {
-            "blender": _blender_status(),
-            "hyperframes": {
-                **hyperframes,
-                "profiles": ["lossless", "prores"],
-                "sandboxed": False,
-                "supports_parameters": True,
-            },
-            "whisper": whisper,
-            "demucs": {
-                **feature(("torch", "demucs"), "demucs"),
-                "weights_checked": False,
-            },
-            "bandit": feature(("torch", "librosa"), "bandit", bandit=lambda: _file(BanditEffectsSeparator().weights)),
-            "clap": feature(("torch", "transformers"), "clap", clap=lambda: _clap(ws)),
-            "interpolation": feature(
-                ("torch",),
-                next((name for name in ("rife", "film") if exported(name)), None),
-                **{name: lambda n=name: _file(weights_file(n)) for name in ("rife", "film")},
-            ),
-            "segmentation": feature(
-                ("torch", "torchvision", "sam2"),
-                "sam",
-                **{name: lambda f=filename: sam(f) for name, (_, filename) in MODELS.items()},
-            ),
-        },
-        "cuda": {name: _inspect(lambda n=name: _cuda(n)) for name in ("torch", "ctranslate2")}
-        if probe_runtime
-        else None,
-    }
+    return dict(
+        get_capabilities(ws), writable=writable,
+        cuda={name: _inspect(partial(_cuda, name)) for name in ("torch", "ctranslate2")},
+        models={key: model_report(key, workspace=ws) for key in (
+            "whisper", "semantic", "clap", "sam", "bandit", "demucs", "rife", "film")},
+    )

@@ -20,7 +20,6 @@ def _configure_bundled_tools() -> None:
         parts.extend(path for path in ("/opt/homebrew/bin", "/usr/local/bin") if Path(path).is_dir())
     if parts:
         os.environ["PATH"] = os.pathsep.join(parts)
-    os.environ.setdefault("CLIPFLOW_FROZEN", "1")
 
 
 _configure_bundled_tools()

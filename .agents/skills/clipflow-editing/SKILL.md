@@ -5,11 +5,13 @@ description: Plan, assemble and review complete ClipFlow edits, AMVs, trailers a
 
 # Editing
 
+Use MCP to search the Library, prepare media and collect Live feedback. For the cut, use a saved Python script with `import clipflow as cf`. See [Python examples](references/python.md).
+
 For advice, stop at the plan. Preserve approved decisions across revisions.
 Open `clipflow-sound-design` for audio decisions and `clipflow-picture`
 for visual finishing when needed. Use `clipflow-styles` for
 references or saved styles and `clipflow-motion-design` for graphics.
-For WebGL, Three.js and GLSL canvas exports, see `clipflow.sdk.render_page`.
+For WebGL, Three.js and GLSL canvas exports, see `cf.render_page`.
 For slow renders or incremental redraws, use [clipflow-performance](../clipflow-performance/SKILL.md).
 
 ## Explore
@@ -21,8 +23,8 @@ Check dialogue, scene sound and alternate shots.
 
 Set the sequence, dialogue and major timing decisions before finishing.
 Reuse the current script or editable plan. For routine cuts, sync and
-compositing, a script in `output/work/<edit-name>/` is enough. Prefer
-ClipFlow for interpolation, segmentation and stem separation.
+compositing, a script in `output/work/<edit-name>/` is enough. Use MCP for
+interpolation, segmentation and stem separation.
 
 For a single editable motion plan see `clipflow-picture`.
 
@@ -48,8 +50,8 @@ and sound. Revise where a change helps, then recheck the affected passage
 in context. Stop when the brief is met or further edits add no value.
 Honor any passes the user explicitly requested.
 
-For a project render, preflight the plan and preserve the approved
-`audio_lock`. For a script render, keep the script and dependencies.
+Keep the script and its dependencies. Package reusable components locally before publishing.
+Use the returned [Library offer](references/python.md#reuse-in-the-library) for sharing.
 Verify the exported file. Publish Live revisions via `review_edit.workflow`
 with op=publish, video and why. Deliver the verified MP4 directly or use
-`clipflow.agent.project.deliver(ws, video, filename)`. Report unverified checks.
+`cf.deliver(edit.workspace, video, filename)`. Report unverified checks.

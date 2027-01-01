@@ -1,7 +1,7 @@
 """Keep a lasting local record of what the agent did, in plain words, beside each Live project.
 
-One row is one MCP or SDK operation: when it ran, what it worked on and how it ended. Rows are written whether or
-not a player is open. Only the fields named here are kept; prompts, plans and results are not, except the names
+One row is one MCP or Python operation: when it ran, what it worked on and how it ended. Rows are written whether or
+not a player is open. Only the fields named here are kept; prompts, scripts and results are not, except the names
 of the files a call opened and of what a search found.
 """
 
@@ -10,22 +10,20 @@ import os
 import re
 import sqlite3
 import time
+from collections.abc import Iterator
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
-from typing import Optional
+from typing import Any, Callable, Optional
 from uuid import uuid4
 
 from clipflow.core.sqlite import connect_sqlite
-from clipflow.live.edits.identity import revision_key
-from clipflow.live.edits.versions import session_files, session_start
-from clipflow.live.review import file_activity
-from clipflow.live.review.descriptions import read
-from clipflow.live.review.version_changes import read_plan
+from clipflow.live.edits.versions import revision_key, session_files, session_start
+from clipflow.live.review import descriptions, feedback
 
 DB = ".journal.sqlite3"
 KEPT = 5000  # Rows per Live folder; the oldest go first.
 STALE_SECONDS = 2400  # Longer than any tool call may take, so its server stopped without an answer.
-WORKING = frozenset(("started", "preparing", "rendering", "queued", "running", "pending"))
+WORKING = frozenset(("started", "rendering"))
 _COLUMNS = ("call", "session", "started", "ms", "route", "phase", "text", "note", "version", "seconds", "files", "found")
 # Searches whose answer is kept: where their rows are, and the Library tab that shows them.
 SEARCHES = {"edit_visuals.catalog": ("items", "visual"),
@@ -34,18 +32,13 @@ _MEDIA = re.compile(r"\.(?:mp4|mov|mkv|webm|m4v|avi|mp3|wav|flac|m4a|ogg)$", re.
 
 # What each call did, by tool and action. An action missing here is named as it is.
 WORDS = {
-    "sdk": {"index_assets": "Index visual files", "save_style": "Save a style",
-            "render": "Render video", "finish": "Save edit sources", "audition": "Preview effects",
-            "visual_catalog": "Search visual library", "render_page": "Render graphics",
-            "create_graphics_scene": "Create graphics scene", "prepare_graphics_scene": "Check graphics scene",
-            "prepare_python_trial": "Preview Python effect", "render_overlay_variant": "Render overlay variant",
-            "checkout_overlay_source": "Open overlay source", "save_graphics_overlay": "Save graphics overlay",
-            "save_overlay_generator": "Save overlay generator", "render_sfx_draft": "Render sound draft",
-            "checkout_sfx_source": "Open sound source", "save_sfx_generator": "Check or save sound generator"},
+    "python": {"render": "Render video", "render_page": "Render graphics",
+               "create_graphics_scene": "Create graphics scene", "prepare_graphics_scene": "Check graphics scene",
+               "save_graphics_overlay": "Save graphics overlay"},
     "prepare_audio": {"search": "Searched for sounds", "lines": "Searched the spoken lines",
                       "separate": "Separated voice from background", "narrate": "Recorded a voice-over"},
-    "edit_visuals": {"catalog": "Searched for effects", "render": "Rendered a speed change",
-                     "segment": "Cut out a subject", "correct": "Corrected a mask",
+    "edit_visuals": {"catalog": "Searched for overlays", "prepare_video": "Prepared video",
+                     "segment": "Cut out a subject",
                      "sequence": "Checked a mask over time", "enhance": "Enhanced the picture",
                      "compare_enhancement": "Compared picture enhancement"},
     "review_edit": {"workflow": "Updated the review"},
@@ -54,17 +47,17 @@ WORDS = {
                       "narrate": "Recorded a cloud voice-over", "elevenlabs_voices": "Listed the ElevenLabs voices",
                       "fish_status": "Checked the Fish Audio account"},
 }
-_WORKFLOW = dict(event="Synchronized Live", announce="Named the edit", publish="Published a version",
+_WORKFLOW = dict(event="Synchronized Live", open_live="Opened Live", announce="Named the edit", publish="Published a version",
                  library="Updated the library selection", remember="Updated Agent Memory")
-_FILES = ("video", "path", "plan")
-_NAMES = ("query", "recipe_id", "asset_id", "provider", "mask_id")
+_FILES = ("video", "path")
+_NAMES = ("query", "asset_id", "provider", "mask_id")
 
 
-def _number(value) -> bool:
+def _number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _short(value, limit: int = 240) -> str:
+def _short(value: object, limit: int = 240) -> str:
     text = " ".join(str(value).split())
     return text if len(text) <= limit else text[:limit - 1] + "\u2026"
 
@@ -79,14 +72,12 @@ def _details(options: dict) -> list[str]:
     start, end = options.get("start"), options.get("end")
     if _number(start) and _number(end):
         details.append(f"{start:.2f}\u2013{end:.2f} s")
-    elif isinstance(options.get("timestamps"), list):
-        times = [value for value in options["timestamps"] if _number(value)]
-        details.append(", ".join(f"{value:.2f}" for value in times[:6]) + (" s" if len(times) <= 6 else " s \u2026"))
-    frame = next((options[key] for key in ("seed_frame", "cut_frame", "start_frame", "frame") if _number(options.get(key))), None)
+    frame = next((options[key] for key in ("seed_frame", "start_frame") if _number(options.get(key))), None)
     if frame is not None:
         details.append(f"frame {frame}")
     if isinstance(options.get("phrases"), list):
-        details.append(f"{(size := len(options['phrases']))} phrase{'s' if size != 1 else ''}")
+        count = len(options["phrases"])
+        details.append(f"{count} phrase{'s' if count != 1 else ''}")
     return details
 
 
@@ -115,11 +106,10 @@ def describe(route: str, options: dict) -> tuple[str, str]:
 def _seconds(options: dict) -> Optional[float]:
     if _number(options.get("start")) and _number(options.get("end")):
         return float(options["start"])
-    times = options.get("timestamps")
-    return float(times[0]) if isinstance(times, list) and times and _number(times[0]) else None
+    return None
 
 
-def _strings(arguments):
+def _strings(arguments: Any) -> Iterator[str]:
     """Yield the short texts inside a call's arguments."""
     stack = [arguments]
     while stack:
@@ -132,14 +122,14 @@ def _strings(arguments):
             yield value
 
 
-def opened(arguments) -> list[str]:
+def opened(arguments: Any) -> list[str]:
     """The media files a call names, as written, without ClipFlow's own renders."""
     return sorted({value for value in _strings(arguments)
                    if _MEDIA.search(value) and ":" not in value[2:] and "output/mcp/" not in value.replace("\\", "/")})[:20]
 
 
 def results(route: str, report: dict) -> list[dict]:
-    """Name the first things a search found: `title` and `key`, the id or path that plans use."""
+    """Name the first things a search found: `title` and `key`, the id or path that scripts use."""
     place, tab = SEARCHES.get(route, ("", ""))
     rows = report.get(place)
     found = []
@@ -152,7 +142,7 @@ def results(route: str, report: dict) -> list[dict]:
     return found[:10]
 
 
-def project_folder(root: Path, arguments) -> Path:
+def project_folder(root: Path, arguments: Any) -> Path:
     """The Live folder a call belongs to: of the project its paths lie in, else of the workspace."""
     root = root.resolve()
     found = []
@@ -195,7 +185,6 @@ def files(folder: Path, session: Optional[str] = None) -> list[str]:
 
 def forget(folder: Path, session: float) -> None:
     """Erase session activity while preserving the agent's last call time."""
-    file_activity.forget(folder, session)
     path = folder / DB
     if not path.is_file():
         return
@@ -207,7 +196,7 @@ def forget(folder: Path, session: float) -> None:
 
 def begin(folder: Path, call: str, route: str, options: dict, started: float) -> None:
     """Record that a call started."""
-    script = route.startswith("sdk.")
+    script = route.startswith("python.")
     with closing(connect_sqlite(folder / DB)) as db, db:
         if script:
             db.execute("PRAGMA busy_timeout=50")
@@ -237,7 +226,8 @@ def finish(folder: Path, call: str, phase: str, ms: int, error: str = "", versio
 
 
 @contextmanager
-def sdk_activity(workspace, action: str, subject=None):
+def script_activity(workspace: str | Path, action: str,
+                    subject: object = None) -> Iterator[Callable[[int, int], None]]:
     """Record a script operation in its Live project and yield a completed-frame callback.
 
     Only the file name is displayed. A missing or busy journal must never interrupt an edit.
@@ -252,7 +242,7 @@ def sdk_activity(workspace, action: str, subject=None):
         if folder.is_dir() and db_path.resolve() == db_path:
             # Output names are labels, not input footage for the Library.
             label = re.split(r"[\\/]", path)[-1]
-            begin(folder, call, "sdk." + action, {"asset_id": label}, time.time())
+            begin(folder, call, "python." + action, {"asset_id": label}, time.time())
             recorded = True
     except (OSError, TypeError, ValueError, RuntimeError, sqlite3.Error):
         pass
@@ -286,7 +276,7 @@ def sdk_activity(workspace, action: str, subject=None):
 def stamp(folder: Path) -> tuple:
     """Change whenever `entries` may return something else."""
     found: list[Optional[int]] = []
-    for name in (DB, file_activity.DB, ".session.json", "."):  # The folder itself changes with a new description.
+    for name in (DB, ".session.json", "."):  # The folder itself changes with a new description.
         try:
             found.append((folder / name).stat().st_mtime_ns)
         except OSError:
@@ -295,10 +285,9 @@ def stamp(folder: Path) -> tuple:
 
 
 def entries(folder: Path, session: Optional[str] = None) -> list[dict]:
-    """Return calls, versions and local file events for one session, oldest first.
+    """Return calls and versions for one session, oldest first.
 
-    Repeated identical calls in a row become one entry. File events have only
-    `kind`, `at` (wall-clock seconds), `source`, `phase` and `text`.
+    Repeated identical calls in a row become one entry.
     """
     rows = _read(folder, session)
     now, found = time.time(), []
@@ -306,24 +295,16 @@ def entries(folder: Path, session: Optional[str] = None) -> list[dict]:
         if row["phase"] in WORKING:
             row["phase"] = "working" if now - row["started"] - row["ms"] / 1000 < STALE_SECONDS else "unfinished"
         found.append(dict(kind="call", at=row["started"], text=row["text"], note=row["note"] or "", phase=row["phase"],
-                          source="SDK" if row["route"].startswith("sdk.") else "MCP",
+                          source="Python" if row["route"].startswith("python.") else "MCP",
                           ms=row["ms"], count=1, version=row["version"], seconds=row["seconds"],
                           found=json.loads(row["found"] or "[]"), tab=SEARCHES.get(row["route"], ("", ""))[1]))
     try:
         for path in session_files(folder, session).values():
-            found.append(dict(kind="version", at=path.stat().st_mtime, text="", note=read(path) or "", phase="done", ms=0,
-                              count=1, version=revision_key(path), seconds=None, found=[], tab="", path=path))
+            found.append(dict(kind="version", at=path.stat().st_mtime, text="", note=descriptions.read(path) or "",
+                              phase="done", ms=0, count=1, version=revision_key(path), seconds=None, found=[], tab=""))
     except OSError:
         pass
     found.sort(key=lambda entry: entry["at"])
-    snapshot, plan = None, ""
-    for item in reversed(found):
-        if item["kind"] == "version":
-            snapshot, plan = item.pop("path"), ""
-        if item["found"] and snapshot and not plan:
-            plan = json.dumps(read_plan(snapshot), ensure_ascii=False)
-        for row in item["found"]:
-            row["used"] = ": " + json.dumps(row["key"], ensure_ascii=False) in plan
     merged: list[dict] = []
     for item in found:
         last = merged[-1] if merged else None
@@ -332,5 +313,44 @@ def entries(folder: Path, session: Optional[str] = None) -> list[dict]:
             last.update(count=last["count"] + 1, ms=last["ms"] + item["ms"])
         else:
             merged.append(item)
-    merged.extend(file_activity.entries(folder, session))
-    return sorted(merged, key=lambda entry: entry["at"])
+    return merged
+
+
+# A run of numbers after "at" counts as seconds only when one has a fraction or a unit follows:
+# "at 12.92", "at 2 and 29.5 seconds". Bare integers ("inspected at 0, 81, 162") may be frames.
+_RUN = re.compile(r"\bat\s+(\d+(?:\.\d+)?(?:\s*(?:,|and|to|-)\s*\d+(?:\.\d+)?)*)\s*(s\b|sec\b|seconds?\b)?",
+                  re.IGNORECASE)
+
+
+def mentioned_seconds(text: str) -> list[float]:
+    """Seconds the agent names in its own words, in order and without repeats."""
+    found: list[float] = []
+    for match in _RUN.finditer(text or ""):
+        numbers = re.findall(r"\d+(?:\.\d+)?", match.group(1))
+        if match.group(2) or any("." in n for n in numbers):
+            found.extend(value for value in map(float, numbers) if value not in found)
+    return found
+
+
+def steps(folder: Path, session: Optional[str] = None) -> list[dict]:
+    """Read descriptions, the times they name and comment replies in publication order."""
+    try:
+        files = session_files(folder, session)
+        keys = {url: revision_key(path) for url, path in files.items()}
+    except OSError:
+        return []
+    replies: dict[str, list[str]] = {}
+    try:
+        answered = feedback.answered(folder, session)
+        for note in feedback.notes(folder, session=session):
+            url = answered.get(note["id"])
+            if url in files and note.get("reply"):
+                replies.setdefault(url, []).append(f"Your note \u201c{note['text'][:80]}\u201d: {note['reply']}")
+    except (OSError, ValueError, sqlite3.Error):
+        pass
+    result = []
+    for url, path in files.items():
+        key = keys[url]
+        text = descriptions.read(path)
+        result.append(dict(version=key, text=text or "", seconds=mentioned_seconds(text or ""), notes=replies.get(url, [])))
+    return result

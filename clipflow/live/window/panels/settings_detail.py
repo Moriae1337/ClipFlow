@@ -1,15 +1,17 @@
 """The right column of the settings panel: the selected card, its next step and its editors."""
 
-from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
-from clipflow.live.window.icons import illustration
-from clipflow.live.window.style import ACCENT, AMBER, CARD, DIM, GREEN, RED, SOFT, TEXT
-from clipflow.live.window.widgets import amount, button, label
+from clipflow.live.window.ui.icons import illustration
+from clipflow.live.window.ui.style import ACCENT, AMBER, ARROW, CARD, DIM, GREEN, RED, SOFT, TEXT
+from clipflow.live.window.ui.widgets import amount, button, label
 from clipflow.setup.settings import same_path
+
+if TYPE_CHECKING:
+    from clipflow.live.window.panels.settings import SettingsPanel
 
 HEALTH = dict(ready=(GREEN, "ready"), attention=(RED, "fix"), optional=(DIM, "optional"))
 # The state of a feature, its colour and the word or button its card shows.
@@ -20,11 +22,8 @@ STATE_TEXT = dict(ready="Ready", download="Model not downloaded", install="Needs
 SHOWN_RULES = 8  # More would push the buttons below out of the panel; the file has them all.
 
 
-def found_fix(parts: list[dict]) -> Optional[dict]:
-    return next((part["fix"] for part in parts if part.get("fix")), None)
-
-
 def key_line(row: dict) -> str:
+    """Say where a service key comes from."""
     tail = f" \u2026{row['tail']}" if row["tail"] else ""
     if row["environment"]:
         return f"set in the environment{tail}"
@@ -42,7 +41,7 @@ class SettingDetail(QWidget):
         editing: The setting row the editor changes.
     """
 
-    def __init__(self, panel):
+    def __init__(self, panel: "SettingsPanel") -> None:
         super().__init__()
         self.panel = panel
         self.editing: Optional[dict] = None
@@ -81,7 +80,7 @@ class SettingDetail(QWidget):
         top.addLayout(heading, 1)
         return top
 
-    def _add_actions(self, detail: QVBoxLayout):
+    def _add_actions(self, detail: QVBoxLayout) -> None:
         """Add the note, the next step and the buttons that move or remove a tool."""
         self.note = label("", SOFT, wrap=True)
         detail.addWidget(self.note)
@@ -110,7 +109,7 @@ class SettingDetail(QWidget):
         change_row.addStretch(1)
         detail.addLayout(change_row)
 
-    def _add_removal(self, detail: QVBoxLayout):
+    def _add_removal(self, detail: QVBoxLayout) -> None:
         """Add the question asked before a model is removed."""
         # Removal asks here first: what stops working, how much it frees and where.
         self.warning = label("", AMBER, wrap=True)
@@ -126,7 +125,7 @@ class SettingDetail(QWidget):
         detail.addLayout(confirm_row)
         self.removal_widgets = (self.remove_button, self.warning, self.confirm, self.keep)
 
-    def _add_editor(self, detail: QVBoxLayout):
+    def _add_editor(self, detail: QVBoxLayout) -> None:
         """Add the fields that change one setting: a choice, a typed value or a path."""
         self.part = QComboBox()
         self.part.currentIndexChanged.connect(lambda _: self._edit_part())
@@ -142,13 +141,12 @@ class SettingDetail(QWidget):
         self.hint = label("", DIM, 11, wrap=True)
         self.choice_save = button("save", ACCENT)
         self.choice_save.clicked.connect(self.panel.save_choice)
-        arrow = Path(__file__).with_name("arrow.svg").as_posix()
         for box in (self.part, self.choice):  # The arrow says there is a list, also beside a typed value.
             box.setStyleSheet(f'QComboBox::drop-down {{ border: none; width: 26px; }}'
-                              f' QComboBox::down-arrow {{ image: url("{arrow}"); width: 12px; height: 12px; }}')
+                              f' QComboBox::down-arrow {{ image: url("{ARROW}"); width: 12px; height: 12px; }}')
         actions = QHBoxLayout()
         self.browse = button("browse")
-        self.browse.clicked.connect(self.panel.find)
+        self.browse.clicked.connect(self.panel.find_path)
         self.save_button = button("save", ACCENT)
         self.save_button.clicked.connect(lambda: self.panel.save(self.value.text()))
         self.reset = button("use default")
@@ -164,7 +162,7 @@ class SettingDetail(QWidget):
         self.editors = (self.used, self.editor_title, self.choice, self.hint, self.choice_save, self.value,
                         self.browse, self.save_button, self.reset)
 
-    def _add_key_editor(self, detail: QVBoxLayout):
+    def _add_key_editor(self, detail: QVBoxLayout) -> None:
         """Add the hidden field for an API key."""
         # Typed hidden, never shown back.
         self.secret = QLineEdit()
@@ -183,7 +181,8 @@ class SettingDetail(QWidget):
         detail.addLayout(key_actions)
         self.key_widgets = (self.secret, self.secret_save, self.secret_remove)
 
-    def show_item(self):
+    def show_item(self) -> None:
+        """Show one card, or nothing for None."""
         data = self.panel.item()
         self.editing = None
         self.part.blockSignals(True)
@@ -200,12 +199,12 @@ class SettingDetail(QWidget):
             for widget in (self.name, self.state, self.note, self.purpose, self.source):
                 widget.setText("")
             self.action.hide()
-            for widget in self.editors + self.key_widgets:
-                widget.hide()
+            for editor in self.editors + self.key_widgets:
+                editor.hide()
             self.art.hide()
             return
-        for widget in self.key_widgets:
-            widget.setVisible(data["kind"] == "api_key")
+        for key_widget in self.key_widgets:
+            key_widget.setVisible(data["kind"] == "api_key")
         if data["kind"] == "feature":
             self._show_feature(data)
         elif data["kind"] == "api_key":
@@ -215,7 +214,7 @@ class SettingDetail(QWidget):
         else:
             self._show_row(data)
 
-    def _show_key(self, row: dict):
+    def _show_key(self, row: dict) -> None:
         saved = row["environment"] or row["where"]
         self.art.hide()
         self.action.hide()
@@ -234,7 +233,7 @@ class SettingDetail(QWidget):
         self.secret.clear()
         self.secret_remove.setVisible(row["where"] in ("keyring", "file"))
 
-    def _show_memory(self, row: dict):
+    def _show_memory(self, row: dict) -> None:
         """List the saved rules with the buttons that open their file and turn memory on or off."""
         memory = row["memory"]
         self.art.hide()
@@ -255,10 +254,9 @@ class SettingDetail(QWidget):
         if row["environment"]:
             self.source.setText(f"{row['key']} is set in the system, so that one is used.")
 
-    def _show_feature(self, feature: dict):
+    def _show_feature(self, feature: dict) -> None:
         rows = self.panel.rows()
         parts = [rows[key] for key in feature["keys"]]
-        fix = found_fix(parts)
         state = feature["state"]
         color = STATES[state][0]
         self.art.show()
@@ -267,8 +265,8 @@ class SettingDetail(QWidget):
         self.state.setStyleSheet(f"color: {color};")
         self.state.setText(STATE_TEXT[state])
         self.note.setText("Click Download to use this model on your computer." if state == "download" else feature["note"])
-        self.action.setVisible(state in ("download", "attention") and bool(feature.get("profile") or fix))
-        self.action.setText("Download" if feature.get("profile") else (fix or {}).get("label", ""))
+        self.action.setVisible(bool(feature["profile"]))
+        self.action.setText("Download")
         purpose = " ".join(dict.fromkeys(part["purpose"] for part in parts)) or feature.get("purpose", "")
         self.purpose.setText(purpose)
         self.part.blockSignals(True)
@@ -277,30 +275,30 @@ class SettingDetail(QWidget):
         first = next((i for i, part in enumerate(parts) if part["health"] != "ready"), 0)
         self.part.setCurrentIndex(first)
         self.part.blockSignals(False)
-        if state == "ready" and not fix:
+        if state == "ready":
             self._no_editor()  # It works, so where its files are is a detail.
             self.change.setVisible(feature["group"] == "tool" and bool(parts))  # Models have a known place.
             self.remove_button.setVisible(bool(feature.get("removal")))
         else:
             self.show_location()
 
-    def change_location(self):
+    def change_location(self) -> None:
         """Show the folder of the chosen tool, ready to type another one."""
         self.show_location()
         self.value.setFocus()
 
-    def show_location(self):
+    def show_location(self) -> None:
         """Open the path editor of the selected feature."""
         self.change.hide()
         self.remove_button.hide()
         self.part.setVisible(self.part.count() > 1)
         self._edit_part()
 
-    def ask_removal(self):
+    def ask_removal(self) -> None:
         """Say what removing the selected model means before anything is deleted."""
         feature = self.panel.item()
         found = feature and feature.get("removal")
-        if not found:
+        if not feature or not found:
             return
         where = "\n".join(found["folders"])
         if found["kind"] == "forget":
@@ -320,7 +318,7 @@ class SettingDetail(QWidget):
             widget.show()
         self.keep.setFocus()
 
-    def _edit_part(self):
+    def _edit_part(self) -> None:
         key = self.part.currentData()
         row = self.panel.rows().get(key) if key else None
         if row:
@@ -328,13 +326,13 @@ class SettingDetail(QWidget):
         else:  # FFmpeg, MiniLM and Openverse have nothing to type in.
             self._no_editor()
 
-    def _no_editor(self):
+    def _no_editor(self) -> None:
         self.editing = None
         for widget in self.editors:
             widget.hide()
         self.source.setText("")
 
-    def _show_row(self, row: dict):
+    def _show_row(self, row: dict) -> None:
         system = row["kind"] == "system"
         color, _ = HEALTH[row["health"]]
         self.art.setVisible(not system)
@@ -345,9 +343,7 @@ class SettingDetail(QWidget):
         self.state.setText(row.get("status_text") or {"ready": "Ready", "attention": "Needs attention", "optional": "Optional, off"}[
             row["health"]])
         self.note.setText(row.get("note") or "")
-        fix = row.get("fix")
-        self.action.setVisible(bool(fix))
-        self.action.setText(fix["label"] if fix else "")
+        self.action.hide()
         self.purpose.setText(row.get("purpose") or "")
         if system:
             self._no_editor()
@@ -357,7 +353,7 @@ class SettingDetail(QWidget):
             return
         self._edit_row(row)
 
-    def _show_choice(self, row: dict):
+    def _show_choice(self, row: dict) -> None:
         """Offer the allowed values of one editing default."""
         self._no_editor()
         self.editing = row
@@ -388,7 +384,7 @@ class SettingDetail(QWidget):
         if row["environment"]:
             self.source.setText(f"{row['key']} is set in the system, so that one is used.")
 
-    def _edit_row(self, row: dict):
+    def _edit_row(self, row: dict) -> None:
         """Point the editor at one setting."""
         self.editing = row
         used = row.get("used") or ""

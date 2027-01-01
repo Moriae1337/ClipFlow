@@ -1,10 +1,44 @@
 """Evaluate forward, held and reversed playback across time-remapping keyframes."""
 
+from bisect import bisect_right
+from collections.abc import Sequence
 from dataclasses import dataclass
 from math import isfinite, sqrt, ulp
+from operator import attrgetter
 from typing import Optional, Tuple
 
-from clipflow.core.contracts.scalar_curve import cubic_bezier, segment_index, solve_normalized
+
+def _segment_index(keys: Sequence, at: float) -> int:
+    """Find the segment starting at or before `at` among validated keys, including the final endpoint."""
+    return bisect_right(keys, at, 1, len(keys) - 1, key=attrgetter("at")) - 1
+
+
+def _cubic_bezier(p0: float, p1: float, p2: float, p3: float, u: float) -> float:
+    """Evaluate a cubic Bézier coordinate."""
+    v = 1.0 - u
+    return v**3 * p0 + 3 * v**2 * u * p1 + 3 * v * u**2 * p2 + u**3 * p3
+
+
+def _solve_normalized(a: float, b: float, position: float) -> float:
+    """Find u for an increasing cubic with controls (0, a, 1 - b, 1).
+
+    Args:
+        position: Normalized coordinate in [0, 1].
+
+    Returns:
+        Approximate parameter. Callers handle exact endpoint values.
+    """
+    lo, hi = 0.0, 1.0
+    for _ in range(53):
+        u = (lo + hi) / 2
+        value = _cubic_bezier(0, a, 1 - b, 1, u)
+        if value == position:
+            return u
+        if value < position:
+            lo = u
+        else:
+            hi = u
+    return u
 
 
 def _finite(value: float) -> bool:
@@ -110,8 +144,8 @@ def source_at(left: TimeKeyframe, right: TimeKeyframe, at: float) -> float:
     if left.outgoing is not None or right.incoming is not None:
         x1, x2, y1, y2 = _controls(left, right, abs(span) / duration)
         # Influence changes timeline coordinates, so u is not elapsed time.
-        u = solve_normalized(x1, x2, position)
-        position = cubic_bezier(0, y1, 1 - y2, 1, u)
+        u = _solve_normalized(x1, x2, position)
+        position = _cubic_bezier(0, y1, 1 - y2, 1, u)
 
     if at == left.at:
         return left.source
@@ -139,6 +173,22 @@ class TimeMap:
         sources = [key.source for key in self.keyframes]
         return min(sources), max(sources)
 
+    def check_bounds(self, source_start: float, source_end: float, duration: float) -> None:
+        """Check the source interval and local playback duration in seconds within 1 ms."""
+        first = self.keyframes[0]
+        last = self.keyframes[-1]
+        low, high = self.source_range
+        if low == high:  # One held frame only has to lie inside the interval.
+            matches = source_start <= low < source_end
+        else:
+            matches = abs(low - source_start) <= 1e-3 and abs(high - source_end) <= 1e-3
+        if abs(first.at) > 1e-3 or abs(last.at - duration) > 1e-3 or not matches:
+            raise ValueError(
+                "Time map must match clip boundaries: source_start is its lowest source, source_end the highest. "
+                f"The map covers source {low:g}-{high:g} and time {first.at:g}-{last.at:g}, the clip "
+                f"{source_start:g}-{source_end:g} and 0-{duration:g}."
+            )
+
     @property
     def forward(self) -> bool:
         """Whether source time never decreases."""
@@ -149,7 +199,7 @@ class TimeMap:
         keys = self.keyframes
         if not _finite(at) or not keys[0].at <= at <= keys[-1].at:
             raise ValueError("Sample time must be inside the segment.")
-        index = segment_index(keys, at)
+        index = _segment_index(keys, at)
         return source_at(keys[index], keys[index + 1], at)
 
     def sample_frames(self, frame_count: int) -> Tuple[float, ...]:

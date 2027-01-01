@@ -1,4 +1,4 @@
-"""Write files safely and identify them by content."""
+"""Write files safely, lock them between processes and identify them by content."""
 
 import hashlib
 import json
@@ -6,11 +6,15 @@ import logging
 import os
 import shutil
 import stat
+import sys
 import tempfile
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import lru_cache, wraps
 from pathlib import Path
-from typing import Any
+from types import TracebackType
+from typing import Any, BinaryIO
 from uuid import uuid4
 
 
@@ -28,7 +32,8 @@ def direct(path: Path, kind: str = "file") -> Path:
     return path
 
 
-def _force_remove(function, path, error):
+def _force_remove(function: Callable[[str], Any], path: str,
+                  error: tuple[type[BaseException], BaseException, TracebackType]) -> Any:
     """Retry an entry that Windows refuses to delete because it is read-only or still in use."""
     if isinstance(error[1], FileNotFoundError):
         return
@@ -43,7 +48,7 @@ def _force_remove(function, path, error):
             time.sleep(0.05 * 2 ** attempt)
 
 
-def move_settled(move, staged, target):
+def move_settled(move: Callable[..., None], staged: str | Path, target: str | Path) -> None:
     """Call `os.replace` or `os.rename`, waiting out Windows readers and scanners that briefly deny it."""
     for attempt in range(4):
         try:
@@ -54,7 +59,7 @@ def move_settled(move, staged, target):
             time.sleep(0.02 * (attempt + 1))
 
 
-def publish_new(staged, target):
+def publish_new(staged: str | Path, target: str | Path) -> None:
     """Give a finished file its final name in one step, never replacing an existing one.
 
     The staged name is gone afterwards. A sandboxed client was denied hard links, and
@@ -92,17 +97,17 @@ class StagingDirectory:
     Use it for anything moved into a workspace. Keep `tempfile` for scratch data that is only deleted.
     """
 
-    def __init__(self, dir, prefix="tmp"):
+    def __init__(self, dir: str | Path, prefix: str = "tmp") -> None:
         self.name = str(Path(dir) / f"{prefix}{uuid4().hex[:12]}")
         os.mkdir(self.name)
 
     def __enter__(self) -> str:
         return self.name
 
-    def __exit__(self, *_):
+    def __exit__(self, *_: object) -> None:
         self.cleanup()
 
-    def cleanup(self):
+    def cleanup(self) -> None:
         """Delete the directory. A directory that was itself moved away is not an error."""
         if os.path.lexists(self.name):
             shutil.rmtree(self.name, onerror=_force_remove)
@@ -126,7 +131,7 @@ def digest_json(value: Any) -> str:
     return hashlib.sha256(canonical_json_dumps(value).encode("utf-8")).hexdigest()
 
 
-def write_json_atomic(path: Path, value, *, ensure_ascii: bool = True, overwrite: bool = True):
+def write_json_atomic(path: Path, value: Any, *, ensure_ascii: bool = True, overwrite: bool = True) -> None:
     """Replace JSON through a same-directory temporary file.
 
     Raises:
@@ -153,7 +158,7 @@ def write_json_atomic(path: Path, value, *, ensure_ascii: bool = True, overwrite
 _FINGERPRINT_BYTES = 65536
 
 
-def cached_by_file(read):
+def cached_by_file(read: Callable[..., Any]) -> Callable[..., Any]:
     """Remember what `read(path)` returned until the file's size or modification time changes.
 
     Failures are not remembered. Callers share the result and must not change it.
@@ -183,6 +188,7 @@ def file_digest(path: Path) -> str:
 
 
 def _file_identity(path: Path) -> tuple[int, ...]:
+    """Return the numbers that change when a file is replaced or rewritten."""
     info = path.stat()
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
@@ -217,3 +223,76 @@ def source_signature(path: Path, name: str | None = None) -> str:
             source.seek(max(0, stat.st_size - _FINGERPRINT_BYTES))
             fingerprint.update(source.read(_FINGERPRINT_BYTES))
     return fingerprint.hexdigest()
+
+
+def _take_lock(path: Path, purpose: str) -> BinaryIO:
+    """Take the operating-system lock and return its open handle.
+
+    Raises:
+        RuntimeError: Another holder has the lock.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+b")
+    try:
+        if handle.tell() == 0:
+            handle.write(b"0")
+            handle.flush()
+        handle.seek(0)
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise RuntimeError(f"Another {purpose} job is already using this file") from error
+    except BaseException:
+        handle.close()
+        raise
+    return handle
+
+
+def _release_lock(handle: BinaryIO) -> None:
+    """Unlock and close a handle from `_take_lock`."""
+    try:
+        handle.seek(0)
+        if sys.platform == "win32":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
+
+
+@contextmanager
+def file_lock(target: str | Path, purpose: str, *, wait_seconds: float = 0) -> Iterator[None]:
+    """Let one process at a time work on `target`, through a `.<purpose>.lock` file beside it.
+
+    Args:
+        purpose: Kind of work; different kinds do not block each other.
+        wait_seconds: How long to retry before giving up.
+
+    Raises:
+        RuntimeError: Another process still holds the lock.
+    """
+    path = Path(target).with_suffix(f".{purpose}.lock")
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            handle = _take_lock(path, purpose)
+            break
+        except RuntimeError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+    try:
+        yield
+    finally:
+        _release_lock(handle)

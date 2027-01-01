@@ -1,21 +1,39 @@
-# Script examples
+# Python examples
 
-Use the `ws` workspace from INDEX.md. Import each named module before calling it.
+Run the script from the project root with `import clipflow as cf`. Save the script in
+`output/work/<edit-name>/`. See the [complete example](../../clipflow-picture/SKILL.md#5-effects)
+and [rendering guide](../../clipflow-performance/references/python-rendering.md).
 
-## Library
+## Edit a cut
 
-Search first. Ask the user before saving anything. Recheck the saved item from a new project.
+- Use `edit = cf.Edit(fps=30)` with the actual output rate.
+  `edit.render(draw, frames=total, output=video, audio=mix)` writes the video.
+  Omit `audio` for a silent cut. Keep the script, helpers and media for revisions.
+- Use `ws = edit.workspace` in the script or `ws = cf.open_workspace()` for a standalone measurement.
+  For source times in seconds, try `cf.analyze_color(ws, "shot.mp4", [0.5])`.
+- After MCP segmentation, stream `cf.mask_frames(ws, mask_id)` or select frames with
+  `cf.mask_frames(ws, mask_id, frames=[3, 5])`. Count from frame zero of the video passed to
+  `segment`. Apply each mask with `cf.fx.blend(before, after, mask)` and check edges in motion.
+- List picture effects with `print(cf.effect_index())`. Use `cf.fx` on BGR images,
+  `cf.sfx` for new sounds and `cf.afx` on existing audio. See [sound design](../../clipflow-sound-design/SKILL.md).
+- Get the output size and rate with `cf.frame_format(ws, "main.mp4")`. It returns `width`, `height` and `fps`
+  from the user's pick in Live, their defaults or the footage. Follow the brief if it names others.
 
-- Use `clipflow.sdk.index_assets(".", op="next")` for pending overlay previews and `op="save", items=items` for descriptions. Search custom folders with `clipflow.picture.overlays.local_overlays.LocalOverlays(ws, ["custom_assets"]).search("light leak", 1, 10)`.
-- For reusable sounds use `clipflow.sdk.render_sfx_draft`, `save_sfx_generator` and `checkout_sfx_source`. Put audio processors in `audio-effects/` under `clipflow.core.paths.library_root()` or `.clipflow-library/`.
-- For motion and color presets use `clipflow.editing.components.save(ws, preset)`. For a style use `clipflow.sdk.save_style(".", name="Night", style="style.md")`.
-- For a saved effect use `from clipflow.picture.effects import custom_recipes` and `custom_recipes.load_custom(ws, key, frames=6, as_stack=True)`. For an original stack, after approval, use `saved = custom_recipes.save_custom(ws, name="Impact", fps=30, frames=6, stack=stack)` and `custom_recipes.publish_visual(ws, {"recipe_id": saved["id"], "description": "Short impact shake", "tags": ["impact"]})`.
-- See [effect controls](../../clipflow-picture/references/effect-controls.md) and [Python rendering](../../clipflow-performance/references/python-rendering.md).
+## Review and deliver
 
-## Direct Python calls
+Verify the export. For Live feedback, call MCP
+`review_edit(action="workflow", options={"op":"publish","video":"output/work/edit/cut.mp4","why":"Tightened intro"})`.
+Deliver the verified file directly or use `cf.deliver(ws, "output/work/edit/cut.mp4", "edit.mp4")`.
 
-- Compare shot effects with `clipflow.sdk.audition(".", "shot.mp4", 0, 6, intent="fast zoom")`. For selected overlays pass `candidates` and `catalog_page` together.
-- From `clipflow.picture.segmentation` import `layer_masks`. Use `layer_masks.registry(ws).list_masks()` for versions and `layer_masks.inspect_frame(ws, "mask_id", 3, 1)` for two PNGs.
-- Inspect color with `clipflow.agent.media_tools.analyze_color(ws, "shot.mp4", [0.5])` and motion with `clipflow.sound.sfx.sound_cues.shot_cues(ws, "shot.mp4", 0, 1)`.
-- For a project use `from clipflow.agent.project import render_project, deliver`. Preflight with `render_project(ws, "project.json")`, then pass `render=True`. Keep approved audio locks.
-- Publish a finished MP4 via `review_edit(action="workflow", options={"op":"publish","video":"output/work/edit/cut.mp4","why":"Tightened intro"})` for Live feedback. Deliver directly or use `deliver(ws, "output/work/edit/cut.mp4", "edit.mp4")`.
+## Reuse in the Library
+
+Search first. Review source code before running it. Save reusable components in the project with a preview and searchable metadata.
+Use the offer from `review_edit.workflow` with `op="publish"` or call `op="offer"` for a standalone preview.
+Show the numbered choices once. Wait for the user, then call `op="library"` with the returned `offer_id`
+and their `selection` of `"all"`, item numbers like `[1, 3]` or `"skip"`. Verify discovery after sharing.
+
+- Find media with MCP `edit_visuals.catalog` and sounds with `prepare_audio.search`.
+- Save a transparent MOV with `cf.library.save_graphics_overlay`.
+- Keep sounds and audio processors as described in [sound design](../../clipflow-sound-design/SKILL.md#processing).
+- Save a picture effect with `cf.library.CustomVFXLibrary().save` locally.
+- To share a style, follow [Save a style](../../clipflow-styles/SKILL.md#save-a-style).

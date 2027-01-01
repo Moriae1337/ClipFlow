@@ -20,7 +20,7 @@ def desktop_workspace() -> Path:
 def launch() -> int:
     """Start ClipFlow Live without requiring the user to pass a subcommand."""
     args = sys.argv[1:]
-    if args and args[0] in {"live", "blender", "download-model", "sfx-worker"}:
+    if args and args[0] in {"live", "download-model", "sfx-worker"}:
         return main(args)
     desktop = not args or (len(args) == 1 and not args[0].startswith("-"))
     if desktop and getattr(sys, "frozen", False) and sys.platform in {"darwin", "linux"}:

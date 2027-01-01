@@ -3,7 +3,9 @@
 import asyncio
 import json
 
-from clipflow.agent.mcp.routes import RoutedActions
+from mcp.types import TextContent
+
+from clipflow.agent.mcp import routes
 from clipflow.agent.mcp.server import create_server
 from clipflow.core.workspace import Workspace
 from tests.helpers.paths import PROJECT_ROOT
@@ -13,10 +15,15 @@ def client(path):
     return create_server(Workspace(path))
 
 
+def reply(**fields):
+    """Shape a report as the content blocks a tool returns."""
+    return [TextContent(type="text", text=json.dumps(fields))]
+
+
 def report(server, name, **arguments):
     """Read the first JSON block of a compact reply."""
-    reply = asyncio.run(server.call_tool(name, arguments))
-    return json.loads(reply[0].text)
+    parts = asyncio.run(server.call_tool(name, arguments))
+    return json.loads(parts[0].text)
 
 
 def visuals(server, action, **options):
@@ -27,7 +34,7 @@ def review(server, action="workflow", **options):
     return report(server, "review_edit", action=action, options=options)
 
 
-def render(server, **args):
+def enhance(server, **args):
     return report(server, "edit_visuals", action="enhance", options={}, **args)
 
 
@@ -45,7 +52,7 @@ def event(server, name="Stop", active=False):
 
 
 def respond(monkeypatch, **report):
-    async def fake(self, group, action, options):
+    async def fake(workspace, group, action, options):
         return report
 
-    monkeypatch.setattr(RoutedActions, "call", fake)
+    monkeypatch.setattr(routes, "call", fake)

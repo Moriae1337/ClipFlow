@@ -20,8 +20,6 @@ BUNDLE_ONNX = os.environ.get("CLIPFLOW_BUNDLE_ONNX", "1") != "0"
 
 # The desktop and wheel builds ship the same package data.
 assets = [Path("clipflow") / name for name in PYPROJECT["tool"]["setuptools"]["package-data"]["clipflow"]]
-# Blender opens these scripts as files, so a copy inside the Python archive is not enough.
-assets.extend(Path("clipflow/picture/blender") / name for name in ("device_runtime.py", "kept_runtime.py"))
 datas = [(str(ROOT / path), path.parent.as_posix()) for path in assets if (ROOT / path).is_file()]
 binaries = []
 
@@ -42,17 +40,17 @@ if importlib.util.find_spec("soundfile") is not None:
     datas += collect_data_files("soundfile")
     binaries += collect_dynamic_libs("soundfile")
 
+script_api = runpy.run_path(str(ROOT / "clipflow" / "__init__.py"))
 hiddenimports = [
     # Dynamic CLI dispatch targets in clipflow/cli.py.
-    "clipflow.agent.live_command",
-    "clipflow.agent.blender_command",
+    "clipflow.agent.live_launch",
+    # Modules loaded lazily by Python edit scripts.
+    *sorted(set(script_api["_MODULES"].values()) | set(script_api["_FUNCTIONS"].values())),
     # Entry points reachable through MCP, workers or subprocesses.
     "clipflow.agent.mcp_server",
-    "clipflow.agent.scene_grant",
     "clipflow.live.window.main",
     "clipflow.setup.models",
-    "clipflow.sound.sfx.worker",
-    "clipflow.sdk",
+    "clipflow.sound.search.index",
     # Loaded explicitly at startup to avoid Windows BLAS worker-thread deadlocks.
     "scipy.signal",
     # Platform credential stores discovered dynamically by keyring.
@@ -94,7 +92,7 @@ if not BUNDLE_ONNX:
     excludes.append("onnxruntime")
 
 if sys.platform == "win32" and not BUNDLE_ML:
-    # Hub downloads support HTTPS without Xet. Numba uses Pygments for diagnostics.
+    # Hub downloads support HTTPS without Xet.
     excludes += ["sklearn", "hf_xet", "pygments"]
     # Requests only needs its legacy PyOpenSSL fallback on Python without SNI.
     import ssl
@@ -206,7 +204,7 @@ if sys.platform == "win32":
 all_datas = list(analysis.datas)
 all_datas.append(("clipflow.pyz", shared.name, "DATA"))
 
-# project_skills uses pyproject.toml to locate resources without wheel metadata.
+# setup.agents uses pyproject.toml to locate resources without wheel metadata.
 project_files = runpy.run_path(str(ROOT / "setup.py"))["project_files"]
 resources = ["pyproject.toml", *project_files(ROOT)]
 all_datas.extend((name, str(ROOT / name), "DATA") for name in resources)

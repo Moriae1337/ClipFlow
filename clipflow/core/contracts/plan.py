@@ -1,14 +1,45 @@
 """Edit plan schemas."""
 
 from math import isfinite
-from typing import List, Literal, Optional, Tuple
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from clipflow.core.contracts.effects.effect_stack import EffectStack
-from clipflow.core.contracts.effects.transition import Transition, TransitionWindow, validate_windows
-from clipflow.core.contracts.retiming import playback_duration
 from clipflow.core.contracts.time_map import TimeKeyframe, TimeMap
+
+
+def without_removed(data: Any, *names: str) -> Any:
+    """Return saved plan data without empty fields that ClipFlow no longer renders.
+
+    Raises:
+        ValueError: If one of the fields still describes a change to the picture.
+    """
+    if not isinstance(data, dict):
+        return data
+    for name in names:
+        value = data.get(name)
+        if value.get("effects") if isinstance(value, dict) else value:
+            raise ValueError(f"ClipFlow no longer renders {name}. Draw it in a script with clipflow.fx "
+                             "and clipflow.Edit.render, then delete the field.")
+    return {name: value for name, value in data.items() if name not in names}
+
+
+def playback_duration(
+    source_duration: float,
+    speed: float = 1.0,
+) -> float:
+    """Return playback duration in seconds at a constant speed.
+
+    Raises:
+        ValueError: If duration or speed is not finite and positive.
+    """
+    if not isfinite(source_duration) or source_duration <= 0:
+        raise ValueError("Source duration must be finite and positive.")
+
+    if not isfinite(speed) or speed <= 0:
+        raise ValueError("Playback speed must be finite and positive.")
+
+    return source_duration / speed
 
 
 class Framing(BaseModel):
@@ -25,14 +56,7 @@ class Framing(BaseModel):
 
 
 class TimelineClip(BaseModel):
-    """Timeline clip placement instruction.
-
-    :ivar asset_path: Path to source video.
-    :ivar source_start: Source in-point in seconds.
-    :ivar source_end: Source out-point in seconds.
-    :ivar timeline_start: In-point on the original music file's time axis.
-    :ivar timeline_end: Out-point on the original music file's time axis.
-    """
+    """Place a source interval on the timeline, in seconds."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -40,10 +64,10 @@ class TimelineClip(BaseModel):
     source_start: float = Field(..., ge=0.0, description="In-point in original video file in seconds")
     source_end: float = Field(..., gt=0.0, description="Out-point in original video file in seconds")
     timeline_start: float = Field(
-        ..., ge=0.0, description="Placement start in seconds on the original music file's time axis"
+        ..., ge=0.0, description="Placement start in seconds on the timeline"
     )
     timeline_end: float = Field(
-        ..., gt=0.0, description="Placement end in seconds on the original music file's time axis"
+        ..., gt=0.0, description="Placement end in seconds on the timeline"
     )
     speed: float = Field(
         default=1.0,
@@ -56,19 +80,20 @@ class TimelineClip(BaseModel):
         description="Optional clip-local playback time mapping",
     )
     interpolation: Literal["off", "rife", "film", "auto"] = "off"
-    effect_stack: Optional[EffectStack] = Field(
-        default=None,
-        description="Ordered layer effects over clip-local playback progress, before transitions.",
-    )
-
     framing: Optional[Framing] = Field(
         default=None,
-        description="Crop that fills the output frame, before effects. Null fits the whole picture inside it.",
+        description="Crop that fills the output frame. Null fits the whole picture inside it.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_removed_fields(cls, data: Any) -> Any:
+        """Accept plans saved before the effect format was removed."""
+        return without_removed(data, "effect_stack")
 
     @property
     def clip_duration(self) -> float:
-        """Return timeline duration in seconds on the original music axis."""
+        """Return timeline duration in seconds."""
         return self.timeline_end - self.timeline_start
 
     @model_validator(mode="after")
@@ -91,19 +116,7 @@ class TimelineClip(BaseModel):
             if self.speed != 1.0:
                 raise ValueError("Cannot combine time_map with constant speed.")
 
-            first = self.time_map.keyframes[0]
-            last = self.time_map.keyframes[-1]
-            low, high = self.time_map.source_range
-            if low == high:  # One held frame only has to lie inside the interval.
-                matches = self.source_start <= low < self.source_end
-            else:
-                matches = abs(low - self.source_start) <= 1e-3 and abs(high - self.source_end) <= 1e-3
-            if abs(first.at) > 1e-3 or abs(last.at - self.clip_duration) > 1e-3 or not matches:
-                raise ValueError(
-                    "Time map must match clip boundaries: source_start is its lowest source, source_end the highest. "
-                    f"The map covers source {low:g}-{high:g} and time {first.at:g}-{last.at:g}, the clip "
-                    f"{self.source_start:g}-{self.source_end:g} and 0-{self.clip_duration:g}."
-                )
+            self.time_map.check_bounds(self.source_start, self.source_end, self.clip_duration)
             return self
 
         if self.interpolation != "off" and self.speed == 1.0:
@@ -132,142 +145,43 @@ class TimelineClip(BaseModel):
         return self
 
 
-class DialogueOverlay(BaseModel):
-    """An isolated source-voice excerpt placed over the music bed."""
+class EditPlan(BaseModel):
+    """Picture placements in timeline seconds. Frame zero is timeline_start."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    # Source bounds address the prepared stem; timeline_start uses the music clock.
-    asset_path: str = Field(..., description="Path to the isolated voice stem")
-    source_start: float = Field(..., ge=0.0, description="Phrase in-point in the isolated source stem")
-    source_end: float = Field(..., gt=0.0, description="Phrase out-point in the isolated source stem")
-    timeline_start: float = Field(
-        ..., ge=0.0, description="Phrase start in seconds on the original music file's time axis"
+    timeline_start: float = Field(default=0.0, ge=0)
+    timeline_end: float = Field(gt=0)
+    clips: list[TimelineClip] = Field(
+        default_factory=list, description="Ordered list of visual clips placed on the timeline"
     )
-    gain: float = Field(default=1.0, gt=0.0, le=4.0, description="Linear gain applied to the isolated voice")
-    music_duck: Optional[float] = Field(
-        default=None, gt=0.0, le=1.0, description="Music gain under this line; null uses the default duck"
-    )
-
-    @model_validator(mode="after")
-    def validate_dialogue_timestamps(self) -> "DialogueOverlay":
-        """Require increasing source bounds for the prepared voice stem.
-
-        Raises:
-            ValueError: If the source end is not later than its start.
-        """
-        if self.source_end <= self.source_start:
-            raise ValueError("source_end must be greater than source_start")
-        return self
-
-
-class PlanTransition(Transition):
-    """Bind a transition to music seconds and declared post-retiming handles.
-
-    Clip indices are zero-based. Handles count available output frames beyond
-    each trim at the plan's transition FPS. Media availability needs a separate check.
-    """
-
-    beat_time: Optional[float] = Field(
-        default=None, strict=True, ge=0, allow_inf_nan=False, description="Anchor in original song seconds."
-    )
-    left_tail: int = Field(default=0, strict=True, ge=0)
-    right_head: int = Field(default=0, strict=True, ge=0)
 
     @model_validator(mode="before")
     @classmethod
-    def from_recipe(cls, value):
-        """Accept a standalone transition with default placement at the cut."""
-        return value.model_dump() if type(value) is Transition else value
-
-
-class EditPlan(BaseModel):
-    """Main EditPlan artifact.
-
-    :ivar music_path: Path to music track.
-    :ivar music_start: Music in-point in seconds.
-    :ivar music_end: Music out-point in seconds.
-    :ivar clips: Ordered timeline clips.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    music_path: str = Field(..., description="File path to the selected music track")
-    music_start: float = Field(default=0.0, ge=0.0, description="In-point of the music track in seconds")
-    music_end: float = Field(..., gt=0.0, description="Out-point of the music track in seconds")
-    clips: List[TimelineClip] = Field(
-        default_factory=list, description="Ordered list of visual clips placed on the timeline"
-    )
-    dialogue_overlays: List[DialogueOverlay] = Field(
-        default_factory=list, description="Isolated dialogue phrases mixed over music"
-    )
-    transition_fps: Optional[int] = Field(
-        default=None, strict=True, gt=0, description="Output frame rate for transition durations and handles."
-    )
-    transitions: Tuple[PlanTransition, ...] = ()
+    def drop_removed_fields(cls, data: Any) -> Any:
+        """Accept plans saved before transitions were removed and explain where music goes."""
+        if isinstance(data, dict) and "music_path" in data:
+            raise ValueError("ClipFlow no longer reads music_path. Set timeline_start and timeline_end, and put the "
+                             "song in the project's audio tracks or mix it in a script.")
+        data = without_removed(data, "transitions")
+        if isinstance(data, dict):
+            data.pop("transition_fps", None)
+        return data
 
     @model_validator(mode="after")
-    def validate_transitions(self) -> "EditPlan":
-        """Check transition placement during construction and JSON reload."""
-        self.transition_windows()
+    def validate_window(self) -> "EditPlan":
+        """Require a nonempty timeline window."""
+        if self.timeline_end <= self.timeline_start:
+            raise ValueError("timeline_end must be greater than timeline_start")
         return self
 
-    def transition_windows(self) -> Tuple[TransitionWindow, ...]:
-        """Resolve windows in recipe order without moving clips or changing music.
+    def frame_at(self, seconds: float, fps: int) -> int:
+        """Round an absolute timeline position to a frame relative to the edit in-point."""
+        position = (seconds - self.timeline_start) * fps
+        if not isfinite(position):
+            raise ValueError("Timeline timing must be finite.")
+        return round(position)
 
-        Frame zero is the music in-point. Both boundaries round independently
-        on this clock. Transition indices address adjacent entries in clip order.
-        """
-        if not self.transitions:
-            return ()
-        fps = self.transition_fps
-        if fps is None:
-            raise ValueError("Transitions require transition_fps.")
-
-        def frame(seconds: float) -> int:
-            position = (seconds - self.music_start) * fps
-            if not isfinite(position):
-                raise ValueError("Transition timing must be finite.")
-            return round(position)
-
-        total = frame(self.music_end)
-        spans = []
-        previous = self.music_start
-        cursor = 0
-        for clip in self.clips:
-            start, end = frame(clip.timeline_start), frame(clip.timeline_end)
-            if (
-                clip.timeline_start < previous - 1e-3
-                or clip.timeline_end > self.music_end + 1e-3
-                or not cursor <= start < end <= total
-            ):
-                raise ValueError(
-                    "Transitions require ordered, non-overlapping clips inside the music window."
-                )
-            spans.append((start, end))
-            previous, cursor = clip.timeline_end, end
-
-        windows = []
-        seen = set()
-        for step in self.transitions:
-            i = step.after_clip
-            if i + 1 >= len(spans) or i in seen:
-                raise ValueError(f"Invalid or duplicate transition after clip {i}.")
-            seen.add(i)
-            if abs(self.clips[i].timeline_end - self.clips[i + 1].timeline_start) > 1e-3:
-                raise ValueError(f"Transition after clip {i} crosses a gap.")
-            if step.beat_time is not None and not self.music_start <= step.beat_time <= self.music_end:
-                raise ValueError("Transition beat lies outside the music window.")
-            windows.append(
-                step.window(
-                    left_start=spans[i][0],
-                    left_end=spans[i][1],
-                    right_start=spans[i + 1][0],
-                    right_end=spans[i + 1][1],
-                    beat_frame=None if step.beat_time is None else frame(step.beat_time),
-                    left_tail=step.left_tail,
-                    right_head=step.right_head,
-                )
-            )
-        validate_windows(windows)
-        return tuple(windows)
+    def clip_frames(self, clip: TimelineClip, fps: int) -> tuple[int, int]:
+        """Return the half-open output span, rounding each boundary independently."""
+        return self.frame_at(clip.timeline_start, fps), self.frame_at(clip.timeline_end, fps)

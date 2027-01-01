@@ -3,14 +3,13 @@
 import json
 import os
 import re
-import shutil
 from pathlib import Path
 from typing import Any, Mapping, MutableMapping, Optional
 
 from clipflow.core.files import write_json_atomic
+from clipflow.core.paths import cache_root, data_root, model_directory
 from clipflow.core.project_folder import KEY as PROJECT_DIR
 from clipflow.core.project_folder import settings_file
-from clipflow.setup import agents
 
 RESOLUTIONS = {720: "720p", 1080: "Full HD", 1440: "2K", 2160: "4K"}
 PREVIEW_HEIGHTS = ("1080", "720", "480")
@@ -25,61 +24,61 @@ def resolution_box(height: int) -> tuple[int, int]:
 
 FULL_HD = resolution_box(1080)
 
-# key, group, label, kind, purpose (why it exists), impact (what stops working without it)
+# key, label, kind, purpose (why it exists), impact (what stops working without it)
 FIELDS = (
-    ("CLIPFLOW_DATA_DIR", "Storage", "Global folder", "dir",
+    ("CLIPFLOW_DATA_DIR", "Global folder", "dir",
      "Choose a folder for shared media, models and cache.",
      "Not set. Each workspace keeps its own analysis and cache."),
-    (PROJECT_DIR, "Storage", "Project folder", "dir",
+    (PROJECT_DIR, "Project folder", "dir",
      "The agent looks here first for this project's media and saves new files here.",
      "Not set. Only the global folder is used."),
-    ("CLIPFLOW_LIBRARY_DIR", "Storage", "Media library", "dir",
+    ("CLIPFLOW_LIBRARY_DIR", "Media library", "dir",
      "Remembers analyzed videos, so nothing gets analyzed twice.",
      "All workspaces share one catalog."),
-    ("CLIPFLOW_CACHE_DIR", "Storage", "Cache folder", "dir",
+    ("CLIPFLOW_CACHE_DIR", "Cache folder", "dir",
      "Choose where ClipFlow stores temporary data to speed up repeat edits.",
      "Each workspace keeps its own cache."),
-    ("CLIPFLOW_MODELS_DIR", "Models", "Models folder", "dir",
+    ("CLIPFLOW_MODELS_DIR", "Models folder", "dir",
      "Choose where to save new model downloads.",
      "Each workspace looks for its own models."),
-    ("CLIPFLOW_CLAP_DIR", "Models", "Sound search (CLAP)", "dir",
+    ("CLIPFLOW_CLAP_DIR", "Sound search (CLAP)", "dir",
      "Finds sounds by description, like 'heavy punch' or 'sword clash'.",
      "The agent can't find sounds by description."),
-    ("CLIPFLOW_SAM_DIR", "Models", "Cut-out masks (SAM 2)", "dir",
+    ("CLIPFLOW_SAM_DIR", "Cut-out masks (SAM 2)", "dir",
      "Cuts people out of the background, for glow or text behind them.",
      "No cut-outs or effects behind people."),
-    ("CLIPFLOW_BANDIT_DIR", "Models", "Audio split (Bandit)", "dir",
+    ("CLIPFLOW_BANDIT_DIR", "Audio split (Bandit)", "dir",
      "Splits sound into voice, music and effects.",
      "The agent can't pull the voice out of the original music."),
-    ("CLIPFLOW_VFI_DIR", "Models", "Smooth slow motion", "dir",
+    ("CLIPFLOW_VFI_DIR", "Smooth slow motion", "dir",
      "Adds in-between frames, so slow motion stays smooth.",
      "Slow motion will look choppy."),
-    ("CLIPFLOW_BLENDER_EXE", "Tools", "Blender", "file",
+    ("CLIPFLOW_BLENDER_EXE", "Blender", "file",
      "Create 3D titles, camera moves and physics simulations.",
      "No 3D scenes."),
-    ("CLIPFLOW_NODE_EXE", "Tools", "Node.js", "file",
+    ("CLIPFLOW_NODE_EXE", "Node.js", "file",
      "Runs on Node.js.",
      "No HyperFrames graphics."),
-    ("CLIPFLOW_HYPERFRAMES_CLI", "Tools", "HyperFrames", "file",
+    ("CLIPFLOW_HYPERFRAMES_CLI", "HyperFrames", "file",
      "Animated titles, logos and motion graphics. You can change the text later.",
      "No HyperFrames graphics."),
-    ("CLIPFLOW_SAM_CACHE", "Options", "Reuse masks", "flag",
+    ("CLIPFLOW_SAM_CACHE", "Reuse masks", "flag",
      "Reuses finished masks, so re-renders are faster.",
      ""),
-    ("CLIPFLOW_MEMORY", "Options", "Agent Memory", "flag",
+    ("CLIPFLOW_MEMORY", "Agent Memory", "flag",
      "Open the file to edit rules for every project. Chat instructions take priority.",
      ""),
-    ("CLIPFLOW_RESOLUTION", "Editing", "Default resolution", "choice",
+    ("CLIPFLOW_RESOLUTION", "Default resolution", "choice",
      f"New edits keep the original shape. Auto uses up to {FULL_HD[1]}p.", ""),
-    ("CLIPFLOW_FPS", "Editing", "Default frame rate", "choice",
+    ("CLIPFLOW_FPS", "Default frame rate", "choice",
      f"Choose frames per second for new edits. Auto follows the footage up to {AUTO_FPS} fps.", ""),
-    ("CLIPFLOW_PREVIEW_QUALITY", "Editing", "Preview quality", "choice",
+    ("CLIPFLOW_PREVIEW_QUALITY", "Preview quality", "choice",
      "Lower the playback resolution for smoother viewing. Exports stay full quality.", ""),
-    ("CLIPFLOW_EXPORT_DIR", "Editing", "Export folder", "dir",
+    ("CLIPFLOW_EXPORT_DIR", "Export folder", "dir",
      "Choose where Ctrl+S starts when you save a video.", "Live uses your Videos folder."),
-    ("CLIPFLOW_VIDEO_CRF", "Editing", "Export quality", "choice",
-     "Choose High for most videos. Lower numbers give more detail and larger files.", ""),
-    ("CLIPFLOW_OPEN_LIVE", "General", "Live on new edits", "choice",
+    ("CLIPFLOW_VIDEO_CRF", "Export quality", "choice",
+     "Lower numbers give more detail and larger files.", ""),
+    ("CLIPFLOW_OPEN_LIVE", "Live on new edits", "choice",
      "Ask in chat lets the agent offer to open Live once per edit.",
      "Manual keeps Live closed until you open it. Versions are saved in every mode."),
 )
@@ -89,17 +88,27 @@ CHOICES = {
     "CLIPFLOW_RESOLUTION": (("", "Auto"), *((str(h), "4K" if h == 2160 else f"{h}p") for h in RESOLUTIONS)),
     "CLIPFLOW_FPS": (("", "Auto"), *((str(fps), f"{fps} fps") for fps in (24, 30, AUTO_FPS))),
     "CLIPFLOW_PREVIEW_QUALITY": (("", "Auto"), *((h, f"Up to {h}p") for h in PREVIEW_HEIGHTS)),
-    "CLIPFLOW_VIDEO_CRF": (("", "17, high"), ("14", "14, highest, larger file"), ("21", "21, good, smaller file")),
+    "CLIPFLOW_VIDEO_CRF": (("", "14, highest"), ("17", "17, high, smaller file"), ("21", "21, good, smallest file")),
     "CLIPFLOW_OPEN_LIVE": (("", "Ask in chat"), ("0", "Manual"), ("1", "Automatic")),
 }
 # Settings that also take a typed value, with the hint their field shows.
 TYPED = {
     "CLIPFLOW_VIDEO_CRF": f"Pick one or type a number from 0 to {MAX_CRF}.",
 }
+# Plain settings shown in each section of Live.
+SECTIONS = dict(
+    general=("CLIPFLOW_DATA_DIR", PROJECT_DIR, "CLIPFLOW_OPEN_LIVE"),
+    editing=("CLIPFLOW_RESOLUTION", "CLIPFLOW_FPS", "CLIPFLOW_VIDEO_CRF", "CLIPFLOW_PREVIEW_QUALITY",
+             "CLIPFLOW_EXPORT_DIR"),
+)
 
 
 def _choice(key: str, value: str) -> str:
-    """Return the stored form of a suggested or typed value, or raise ValueError with a user-facing reason."""
+    """Return the stored form of a suggested or typed value.
+
+    Raises:
+        ValueError: The value is not allowed; the message is for the user.
+    """
     value = value.strip()
     if value in dict(CHOICES[key]):
         return value
@@ -111,7 +120,7 @@ def _choice(key: str, value: str) -> str:
 
 
 def chosen(key: str, value: str) -> str:
-    """The usable form of a stored choice; a typo in the file counts as nothing chosen."""
+    """Return the usable form of a stored choice. A typo in the file counts as nothing chosen."""
     try:
         return _choice(key, value)
     except ValueError:
@@ -122,12 +131,28 @@ def _choice_label(key: str, value: str) -> str:
     return dict(CHOICES[key]).get(value) or value
 
 
-_MODEL_NAMES = {
+# Setting of each model folder and its name in the model store.
+MODEL_FOLDERS = {
     "CLIPFLOW_BANDIT_DIR": "bandit",
     "CLIPFLOW_CLAP_DIR": "clap",
     "CLIPFLOW_SAM_DIR": "segmentation",
     "CLIPFLOW_VFI_DIR": "interpolation",
+    "CLIPFLOW_ENHANCEMENT_DIR": "enhancement",
 }
+
+
+def model_folder(key: str, env: Optional[Mapping[str, str]] = None, base: Path = Path()) -> Path:
+    """Return the folder a model setting points at, or its place in the model store.
+
+    Args:
+        key: Name of the setting, one of `MODEL_FOLDERS`.
+        env: Variables to read, this process's by default.
+        base: Folder that holds the store when no shared one is set.
+    """
+    env = os.environ if env is None else env
+    return model_directory(env.get(key) or None, base / ".clipflow-models" / MODEL_FOLDERS[key], env)
+
+
 _applied: set[str] = set()
 
 
@@ -145,16 +170,13 @@ def load() -> dict[str, str]:
     return {k: v for k, v in data.items() if k in KEYS and isinstance(v, str) and v}
 
 
-def apply(environ: Optional[MutableMapping[str, str]] = None) -> list[str]:
+def apply() -> None:
     """Fill unset variables from the file. Existing environment values always win."""
-    environ = os.environ if environ is None else environ
-    added = _fill(environ, load())
-    if environ is os.environ:
-        _applied.update(added)
-    return added
+    _applied.update(_fill(os.environ, load()))
 
 
 def _fill(environ: MutableMapping[str, str], saved: Mapping[str, str]) -> list[str]:
+    """Copy saved values into unset variables of `environ` and return the names of those it filled."""
     added = []
     for key, value in saved.items():
         if not environ.get(key):
@@ -163,27 +185,16 @@ def _fill(environ: MutableMapping[str, str], saved: Mapping[str, str]) -> list[s
     return added
 
 
-def _check(kind: str, value: str) -> str:
-    if not value:
-        return "default"
-    if kind == "flag":
-        return "ok" if value in ("0", "1") else "invalid"
-    if kind == "choice":
-        return "ok"
-    target = Path(value).expanduser()
-    if not target.is_absolute():
-        return "not absolute"
-    if kind == "file":
-        return "ok" if target.is_file() else "missing"
-    return "ok" if target.is_dir() else "missing"
-
-
 def validate(key: str, value: str) -> str:
-    """Return a cleaned value or raise ValueError with a user-facing reason."""
+    """Return a cleaned value for one setting.
+
+    Raises:
+        ValueError: The setting is unknown or the value unusable; the message is for the user.
+    """
     if key not in KEYS:
         raise ValueError("Unknown setting.")
     value = value.strip().strip('"')
-    kind = KEYS[key][3]
+    kind = KEYS[key][2]
     if not value:
         return ""
     if kind == "flag":
@@ -206,7 +217,15 @@ def validate(key: str, value: str) -> str:
 
 
 def save(key: str, value: str) -> None:
-    """Store or clear one value. Running agents keep their values until restarted."""
+    """Store or clear one value. Running agents keep their values until restarted.
+
+    Args:
+        key: Name of the setting.
+        value: New value, or an empty string to clear it.
+
+    Raises:
+        ValueError: The value is unusable or the settings file is a link.
+    """
     value = validate(key, value)
     file = settings_file()
     if file.is_symlink():
@@ -228,67 +247,29 @@ def refresh() -> None:
     apply()
 
 
-def move_agent_values() -> dict:
-    """Make this file the one place for ClipFlow settings: move values out of the Codex config.
-
-    Each value is saved here, then dropped from the agent's config, which is first copied to
-    `config.toml.clipflow-backup`. A value that fails validation, or that differs from one already saved
-    here, stays where it is.
-
-    Returns:
-        `moved` and `kept` (key to reason) lists, and `backup` path or `""`.
-    """
-    config = agents.codex_config()
-    text = config.read_text(encoding="utf8")
-    name, env = agents.codex_values(text, KEYS)
-    saved, moved, kept = load(), [], {}
-    for key, value in env.items():
-        try:
-            value = validate(key, value)
-        except ValueError as error:
-            kept[key] = str(error)
-            continue
-        if saved.get(key) and not same_path(saved[key], value):
-            kept[key] = f"This file already has {saved[key]}."
-            continue
-        moved.append((key, value))
-    if name is None or not moved:
-        return dict(moved=[], kept=kept, backup="")
-    result = agents.without_keys(text, name, {key for key, _ in moved})
-    if result is None:
-        raise ValueError(f"The agent's config has an unusual layout; move these by hand: {config}")
-    for key, value in moved:
-        save(key, value)
-    backup = config.with_name("config.toml.clipflow-backup")
-    shutil.copy2(config, backup)
-    tmp = config.with_name(config.name + ".clipflow-tmp")
-    tmp.write_text(result, encoding="utf8", newline="")
-    os.replace(tmp, config)
-    return dict(moved=[key for key, _ in moved], kept=kept, backup=str(backup))
-
-
 def same_path(a: str, b: str) -> bool:
     """Compare paths using the system's separator and case rules."""
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
 def outside() -> dict[str, str]:
-    """This process's variables without the ones filled from the file, for a program that reads the file itself."""
+    """Return this process's variables without the ones filled from the file.
+
+    A program that reads the file itself gets these.
+    """
     return {k: v for k, v in os.environ.items() if k not in _applied}
 
 
 def current(key: str) -> str:
-    """The value a new ClipFlow command would use now, including edits saved in this process."""
+    """Return the value a new ClipFlow command would use now, including edits saved in this process."""
     return outside().get(key) or load().get(key, "")
 
 
 def _resolve(key: str, env: Mapping[str, str], base: Path) -> Optional[Path]:
     """Return the configured or default path for this setting, if any."""
-    from clipflow.core.paths import cache_root, data_root, model_directory
-
     value = env.get(key) or None
-    if key in _MODEL_NAMES:
-        return model_directory(value, base / ".clipflow-models" / _MODEL_NAMES[key], env)
+    if key in MODEL_FOLDERS:
+        return model_folder(key, env, base)
     if key == "CLIPFLOW_LIBRARY_DIR":
         root = data_root(env)
         return Path(value) if value else root / "library" if root else None
@@ -298,7 +279,12 @@ def _resolve(key: str, env: Mapping[str, str], base: Path) -> Optional[Path]:
 
 
 def _state(key: str, kind: str, env: Mapping[str, str], base: Path) -> tuple[str, str]:
-    """ready, missing, off (not configured, feature unavailable) or builtin (works without setup)."""
+    """Return the state of one setting and the value or path behind it.
+
+    Returns:
+        `ready`, `missing`, `off` (not configured, feature unavailable) or `builtin` (works without
+        setup), and the text to show.
+    """
     if kind == "flag":
         return ("off", "off") if env.get(key) == "0" else ("ready", "on")
     if kind == "choice":
@@ -313,22 +299,19 @@ def _state(key: str, kind: str, env: Mapping[str, str], base: Path) -> tuple[str
     if kind == "file":
         found = where.is_file()
     else:
-        found = where.is_dir() and (key not in _MODEL_NAMES or any(where.iterdir()))
+        found = where.is_dir() and (key not in MODEL_FOLDERS or any(where.iterdir()))
     return ("ready" if found else "missing"), str(where)
 
 
-CHECKOUT_MODELS = Path(__file__).resolve().parents[2] / ".clipflow-models"
-
-
 def _source(key: str, row: dict, env: Mapping[str, str]) -> str:
-    """Where the value ClipFlow uses comes from, in plain words."""
+    """Return where the value ClipFlow uses comes from, in plain words."""
     if row["environment"]:
         return "set in the environment"
     if row["value"]:
         return "saved here"
     if row["state"] == "builtin":
         return "built-in default"
-    if key in _MODEL_NAMES:
+    if key in MODEL_FOLDERS:
         if env.get("CLIPFLOW_MODELS_DIR"):
             return "follows the models folder"
         return "follows the global folder" if env.get("CLIPFLOW_DATA_DIR") else "default folder"
@@ -339,233 +322,47 @@ def _source(key: str, row: dict, env: Mapping[str, str]) -> str:
     return ""
 
 
-def _candidates(key: str, base: Path) -> list[Path]:
-    """Offer local model folders for explicit selection in Settings."""
-    name = _MODEL_NAMES.get(key)
-    if name is None:
-        return []
-    roots = [base / ".clipflow-models", CHECKOUT_MODELS]
-    return [root / name for root in dict.fromkeys(roots)]
-
-
-def _health(key: str, row: dict, base: Path) -> None:
-    """Add `health` (ready, attention, optional), a short `note` and an optional one-click `fix`."""
+def _health(row: dict) -> None:
+    """Add `health` (ready, attention or optional), the path in use as `used` and a short `note` to a row."""
     flag = row["kind"] == "flag"
     row["used"] = row["where"] if row["state"] in ("ready", "missing") else ""
-    row["fix"] = None
     if row["state"] in ("ready", "builtin"):
         row["health"] = "ready"
         row["note"] = "On." if flag else row["impact"] if row["state"] == "builtin" else ""
         return
-    if row.get("agent") and row.get("agent_state") == "ready":
-        # The agent works with its own value, so the feature is available; offer to share it.
-        row["health"] = "ready"
-        row["used"] = row["agent"]
-        row["source"] = "the agent's config only"
-        row["note"] = "Only the agent uses this path. Live doesn't see it yet."
-        row["fix"] = dict(label="Move here", value=row["agent"], move=True)
-        return
     if row["state"] == "missing":
         row["health"] = "attention"
         row["note"] = f"Not found in {row['where']}. {row['impact']}".strip()
-        for place in _candidates(key, base):
-            if place.is_dir() and any(place.iterdir()) and str(place) != row["where"]:
-                row["fix"] = dict(label=f"Use the copy in {place}", value=str(place))
-                break
         return
     row["health"] = "optional"
     row["note"] = "Off." if flag else (row["impact"] or "Not set.")
 
 
 def describe(base: Optional[Path] = None) -> list[dict]:
-    """Rows for the player: saved value, real availability, outside override and the agent's value."""
+    """Return one row per setting for the player.
+
+    Args:
+        base: Folder of the project, the current one by default.
+
+    Returns:
+        Dicts with the saved `value`, the real `state`, `health` and `source`, and the overriding
+        `environment` value.
+    """
     base = Path(base or Path.cwd())
     saved = load()
     env = outside()
     _fill(env, saved)
-    _, agent = agents.read_codex(agents.codex_config(), KEYS)
-    agent_env = dict(env, **agent)
     rows = []
-    for key, group, label, kind, purpose, impact in FIELDS:
+    for key, label, kind, purpose, impact in FIELDS:
         state, where = _state(key, kind, env, base)
-        row: dict[str, Any] = dict(key=key, group=group, label=label, kind=kind, purpose=purpose, impact=impact,
-                   value=saved.get(key, ""), state=state, where=where, status=_check(kind, saved.get(key, "")),
-                   environment="" if key in _applied else os.environ.get(key, ""), agent=agent.get(key, ""))
-        if row["agent"]:
-            row["agent_state"] = _state(key, kind, agent_env, base)[0]
+        row: dict[str, Any] = dict(key=key, label=label, kind=kind, purpose=purpose, impact=impact,
+                                   value=saved.get(key, ""), state=state, where=where,
+                                   environment="" if key in _applied else os.environ.get(key, ""))
         if kind == "choice":
             row["options"] = CHOICES[key]
             row["chosen"] = chosen(key, env.get(key, ""))
             row["hint"] = TYPED.get(key, "")
         row["source"] = _source(key, row, env)
-        _health(key, row, base)
+        _health(row)
         rows.append(row)
     return rows
-
-
-# What a person turns on, built from the settings above: id, label, one line, settings, Python modules,
-# the extra that installs them and the model profile that Download fetches.
-FEATURES = (
-    ("sound_search", "CLAP", "find sound effects by description", ("CLIPFLOW_CLAP_DIR",),
-     ("torch", "transformers"), "clap", "clap"),
-    ("masks", "SAM", "cut out people and objects", ("CLIPFLOW_SAM_DIR",), ("torch", "sam2"), None, "sam"),
-    ("dialogue", "BANDIT", "separate voice from music", ("CLIPFLOW_BANDIT_DIR",), ("torch", "librosa"), "bandit", "bandit"),
-    ("slow_motion", "RIFE", "smooth slow motion", ("CLIPFLOW_VFI_DIR",), ("torch",),
-     "interpolation", "rife"),
-    ("titles", "HyperFrames", "motion graphics from HTML", ("CLIPFLOW_HYPERFRAMES_CLI", "CLIPFLOW_NODE_EXE"),
-     (), None, None),
-    ("scenes", "Blender", "3D scenes, depth and physics", ("CLIPFLOW_BLENDER_EXE",), (), None, None),
-)
-# Plain settings shown in each section of Live.
-SECTIONS = dict(
-    general=(("CLIPFLOW_DATA_DIR", False), (PROJECT_DIR, False), ("CLIPFLOW_OPEN_LIVE", False)),
-    editing=(("CLIPFLOW_RESOLUTION", False), ("CLIPFLOW_FPS", False), ("CLIPFLOW_VIDEO_CRF", False),
-             ("CLIPFLOW_PREVIEW_QUALITY", False), ("CLIPFLOW_EXPORT_DIR", False)),
-)
-
-
-def _installed(module: str) -> bool:
-    import importlib.util
-
-    try:
-        return importlib.util.find_spec(module) is not None
-    except (ImportError, ValueError):
-        return False
-
-
-def _modules(profile: Optional[str], modules: tuple) -> tuple:
-    """The Python modules a feature needs: ONNX Runtime, unless its model already runs on an installed PyTorch."""
-    from clipflow.setup.exported import PROFILES, exported
-
-    if profile not in PROFILES or not exported(profile) and all(_installed(module) for module in modules):
-        return modules
-    return ("onnxruntime",)
-
-
-def _missing_modules(profile: Optional[str], modules: tuple) -> list[str]:
-    return [module for module in _modules(profile, modules) if not _installed(module)]
-
-
-def _install_note(missing: list[str], extra: Optional[str]) -> str:
-    needs = f"Needs {', '.join(missing)} in ClipFlow's Python"
-    return f"{needs}: uv sync --extra {extra}" if extra else f"{needs}."
-
-
-def _feature(name, title, line, state, note, purpose="", *, keys=(), group="local", profile=None, missing=()):
-    """Build a Live feature card with download and removal actions for its current state."""
-    return dict(id=name, label=title, line=line, keys=list(keys), state=state,
-                health=state if state in ("ready", "attention") else "optional", note=note,
-                profile=profile if state == "download" else None, missing=list(missing), model=profile,
-                removal=_removal(profile) if state == "ready" and not note else None,
-                group=group, purpose=purpose)
-
-
-def features(rows: list[dict]) -> list[dict]:
-    """One entry per feature with a single state and the next step.
-
-    Args:
-        rows: `describe` rows.
-
-    Returns:
-        Dicts with `id`, `label`, `line`, `keys`, `state` (ready, download, install, attention or
-        setup), `health` (as rows), `note`, `profile` to download, `missing` Python modules, `model`
-        and, for a downloaded one, its `removal` plan.
-    """
-    by_key = {row["key"]: row for row in rows}
-    found = []
-    for name, title, line, keys, modules, extra, profile in FEATURES:
-        parts = [by_key[key] for key in keys]
-        missing = _missing_modules(profile, modules)
-        ready = all(part["health"] == "ready" for part in parts)
-        can_download = profile is not None and not any(part.get("fix") for part in parts)
-        needs_file = not missing and (ready or can_download) and _file_missing(profile, modules)
-        if missing:
-            state = "install"
-            note = _install_note(missing, extra)
-        elif ready and not needs_file:
-            state = "ready"
-            note = next((part["note"] for part in parts if part.get("fix")), "")
-        elif can_download and (needs_file or any(part["state"] == "missing" for part in parts)):
-            state = "download"
-            note = f"Not downloaded yet. It goes to {parts[0]['where']}."
-        elif any(part["health"] == "attention" for part in parts):
-            state = "attention"
-            note = next(part["note"] for part in parts if part["health"] == "attention")
-        else:
-            state = "setup"
-            note = next((part["impact"] for part in parts if part["health"] != "ready"), "")
-        found.append(_feature(name, title, line, state, note, keys=keys, profile=profile,
-                              missing=missing, group="local" if profile else "tool"))
-    return sorted(found + _keyless_features(), key=lambda f: ORDER.index(f["id"]) if f["id"] in ORDER else 99)
-
-
-def _removal(profile: Optional[str]) -> Optional[dict]:
-    from clipflow.setup import removal
-
-    return removal.plan(profile) if profile else None
-
-
-def _file_missing(profile: Optional[str], modules: tuple) -> bool:
-    """Whether a single-file model is absent although its folder exists, as when RIFE's folder holds only FILM."""
-    from clipflow.setup.exported import exported
-
-    if profile and exported(profile):
-        return False
-    if profile and not all(_installed(module) for module in modules):
-        return True  # PyTorch weights alone cannot run.
-    if profile == "rife":
-        from clipflow.picture.rendering.enhance.interpolation import weights_file
-
-        return not weights_file("rife").is_file()
-    if profile not in ("sam", "bandit"):
-        return False
-    from clipflow.setup.weights import prepare_file
-
-    return prepare_file(profile, fetch=False)["status"] != "present"
-
-
-# Super-resolution models the agent may use at export; it compares them on the shot and picks one.
-UPSCALE_MODELS = (
-    ("anime", "AnimeVideo v3", "upscale drawn footage",
-     "Makes anime and drawings bigger with clean lines. Fast, but can simplify faces."),
-    ("general", "Real-ESRGAN", "upscale live action and CGI",
-     "Makes live action, games and CGI bigger and sharper. Can smooth skin or shimmer."),
-    ("realbasicvsr", "RealBasicVSR", "restore compressed footage",
-     "Cleans up badly compressed video. The slowest one, and may make up texture."),
-)
-
-
-def _keyless_features() -> list[dict]:
-    """Features with no setting of their own: models kept in shared caches and free online sources."""
-    def model(name, title, line, purpose, modules, extra):
-        missing = _missing_modules(name, modules)
-        if missing:
-            return _feature(name, title, line, "install", _install_note(missing, extra), purpose, missing=missing)
-        from clipflow.setup.exported import exported
-        from clipflow.setup.models import model_report
-
-        # PyTorch weights alone cannot run.
-        usable = all(_installed(module) for module in modules) or bool(exported(name))
-        present = usable and model_report(name).get("status") == "present"
-        return _feature(name, title, line, "ready" if present else "download",
-                     "" if present else "Not downloaded yet.", purpose, profile=name)
-
-    whisper = model("whisper", "Whisper", "speech to timed text",
-                    "Turns speech into text, for finding lines. Works offline.", ("faster_whisper", "ctranslate2"), "whisper")
-    demucs = model("demucs", "Demucs", "clean voice for single phrases",
-                   "Cleans music and noise off the lines you keep, so you hear them over the song.", ("torch", "demucs"), "demucs")
-    film = model("film", "FILM", "slow motion for large movement",
-                 "Like RIFE, but slower and often cleaner on big, fast moves.", ("torch",), "interpolation")
-    search = model("semantic", "MiniLM", "find visual effects by description",
-                   "Ranks effects and overlays by the meaning of an English search, like 'soft golden glow'. Works offline.",
-                   ("transformers", "sentence_transformers"), "semantic")
-    upscale = [model(f"upscale_{key}", title, line, purpose, ("torch",), "enhancement")
-               for key, title, line, purpose in UPSCALE_MODELS]
-    openverse = _feature("openverse", "Openverse", "free sound effects (CC0)", "ready", "No key needed.",
-                      "Free sound effects from the web. Check the licence before you publish.", group="online")
-    return [whisper, demucs, film, *upscale, search, openverse]
-
-
-# Card order in the player: sound, picture, graphics, then search and online sources.
-ORDER = ("whisper", "sound_search", "dialogue", "demucs", "masks", "slow_motion", "film", "upscale_anime",
-         "upscale_general", "upscale_realbasicvsr", "titles", "scenes", "semantic", "openverse")

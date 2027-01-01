@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from clipflow.core.files import StagingDirectory, digest_json, direct, file_digest, write_json_atomic
 from clipflow.core.project_folder import save_location
 from clipflow.core.workspace import Workspace
-from clipflow.picture.overlays.local_overlays import inspect_overlay
+from clipflow.picture.overlays.files import inspect_overlay
 
 _LOCK = Lock()
 _MEDIA_LOCK = Lock()
@@ -24,7 +24,7 @@ _MAX_BYTES = 1_000_000
 
 
 def _fresh(path: Path) -> bool:
-    """Allow a small difference between Windows file timestamps and the system clock."""
+    """Whether a cached reply is under a day old, allowing a file time slightly ahead of the clock."""
     return path.is_file() and -1 <= time() - path.stat().st_mtime < _TTL
 
 
@@ -137,8 +137,8 @@ def search_online(workspace: Workspace, provider: str, query: str, page: int, li
     return PixabayOverlays(workspace).search(query, page, limit)
 
 
-def online_asset(workspace: Workspace, asset_id: str):
-    """Bind only explicitly qualified online video IDs."""
+def online_asset(workspace: Workspace, asset_id: str) -> "tuple[PixabayOverlays, str]":
+    """Return the provider and the video number of a `pixabay:<video ID>`."""
     provider, _, key = asset_id.partition(":")
     if provider != "pixabay" or not key:
         raise ValueError("Expected pixabay:<video ID>")
@@ -148,7 +148,7 @@ def online_asset(workspace: Workspace, asset_id: str):
 class PixabayOverlays:
     """Cache normalized search responses for 24 hours in the active workspace."""
 
-    def __init__(self, workspace: Workspace):
+    def __init__(self, workspace: Workspace) -> None:
         self.workspace = workspace
 
     def search(self, query: str, page: int, limit: int) -> dict:

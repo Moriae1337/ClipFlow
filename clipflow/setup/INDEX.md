@@ -1,27 +1,39 @@
-# ClipFlow
+# Editing with MCP and Python
 
-Keep originals and approved locks. Use workspace-relative paths and measured bounds.
+Use project-relative paths. Replace sample times, frame numbers and pixel coordinates with measured values.
 
-- **SAM** `edit_visuals(action="segment", options={"video":"shot.mp4","start_frame":0,"duration_frames":24,"seed_frame":0,"box":[20,10,90,70],"sheet":true})`. Box pixels are left, top, right, bottom. Check drift with `sequence` and fix with `correct`.
-- **RIFE** `edit_visuals(action="render", options={"fps":24,"plan":{"music_path":"sound.wav","music_end":1,"clips":[{"asset_path":"shot.mp4","source_start":0,"source_end":0.5,"timeline_start":0,"timeline_end":1,"speed":0.5,"interpolation":"rife"}]}})`. Check edges and occlusions. Timeline times use the music clock.
-- **Stems** `prepare_audio(action="separate", options={"path":"song.wav","start":0,"end":2,"model":"demucs"})`. Test a short interval first.
+## MCP
 
-## Reuse
+Search the Library, prepare media and request Live feedback. In skills, `tool.action` means
+`tool(action="action", options={...})`.
 
-Search project and shared Library by intent, synonyms and tags. Preview in context. Adapt a fit before creating. Report inaccessible sources.
+- **Segment a subject** with `edit_visuals(action="segment", options={"video":"shot.mp4","start_frame":0,"duration_frames":24,"seed_frame":0,"box":[20,10,90,70],"sheet":true})`. Box order is left, top, right, bottom.
+- **Slow 0.5 seconds to 1 second** with `edit_visuals(action="prepare_video", options={"fps":24,"plan":{"timeline_end":1,"clips":[{"asset_path":"shot.mp4","source_start":0,"source_end":0.5,"timeline_start":0,"timeline_end":1,"speed":0.5,"interpolation":"rife"}]}})`.
+- **Separate stems** with `prepare_audio(action="separate", options={"path":"song.wav","start":0,"end":2,"model":"demucs"})`.
+- **Find overlays and images** with `edit_visuals.catalog`. Filter by `scope="project"`, `scope="personal"` or `types=["overlay"]`.
+- **Review a cut** with `review_edit(action="workflow", options={"op":"publish","video":"output/work/night/cut.mp4","why":"Tightened intro"})`.
+  Read comments with `op="feedback"`. Package reusable components locally with `cf.library` before publishing.
+  Publishing already checks for Library candidates. Use `op="offer"`
+  for a standalone preview. After the user chooses, pass `op="library"`, the returned `offer_id`
+  and their `selection` of `"all"`, numbered items such as `[1, 3]` or `"skip"`.
 
-```python
-from pathlib import Path
-from clipflow.core.workspace import Workspace
-from clipflow.setup import settings
+## Python
 
-settings.apply()
-ws = Workspace(Path("."))
-```
+Run saved scripts from the project root. Use Python for cuts, compositing, effects, audio mixing and export.
+Use the silent MP4 from `prepare_video` as a source. Keep its plan for revisions.
+Use `cf.effect_index()` to find callable effects. Apply `cf.fx` to frames, generate sounds with
+`cf.sfx` and process recordings with `cf.afx`. Mix tracks with FFmpeg or NumPy.
+Read saved segmentation with `cf.mask_frames(edit.workspace, mask_id)`.
 
-- Find effects, transitions and graphics with `edit_visuals.catalog`. Filter by `category="custom"` or `types=["overlay"]`. Compare on real frames with `clipflow.sdk.audition`.
-- Use `prepare_audio.search` for local SFX. Check Library folders `audio-effects/`, `motion-presets/`, `color-presets/` and `styles/`. Review code before running it.
-- Ask before saving. Keep editable source, searchable metadata and verify discovery. See [Python examples](.agents/skills/clipflow-editing/references/python.md) for recipes, generators, masks and project renders.
+Start with the [two-shot script](.agents/skills/clipflow-picture/SKILL.md#5-effects). It uses
+`import clipflow as cf` and `cf.Edit(fps=24)`. The script defines
+`draw(n)` to return one BGR uint8 image per script frame. The call to `edit.render` saves the video.
+Each render applies the active edit's Live size and FPS. Cuts and draw indices stay at the script rate.
+The encoder repeats or drops frames and scales to fill, cropping centrally when the aspect ratio changes.
+Use `cf.frame_format(edit.workspace, "shot.mp4")` to design the composition and motion at the target format.
+Check subject placement and titles in every shot after a change of aspect ratio.
+Keep the script for revisions.
+Pass `audio="mix.wav"` for a finished mix. Use `ws = edit.workspace` or `cf.open_workspace()` outside a cut.
+Deliver the verified file directly or use `cf.deliver(ws, video, filename)`.
 
-Verify picture and sound. Publish Live revisions with `review_edit.workflow` using `op=publish`, `video` and `why`. Deliver the MP4 directly.
-Run `clipflow doctor --full` to check configuration. Verify Fish Audio access via `search_online.fish_status`.
+See [Python examples](.agents/skills/clipflow-editing/references/python.md) for masks, audio and the Library.

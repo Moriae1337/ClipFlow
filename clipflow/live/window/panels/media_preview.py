@@ -1,14 +1,15 @@
 """One preview area for the library: still pictures, looping effect clips, videos and sounds."""
 
-from typing import Optional
+from typing import Any, Optional
 
 from PySide6.QtCore import QPointF, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
-from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer, QVideoSink
+from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPaintEvent, QPen, QPixmap
+from PySide6.QtMultimedia import QMediaPlayer, QVideoFrame, QVideoSink
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
-from clipflow.live.window.style import ACCENT, AMBER, BLUE, CARD, DIM, SOFT
-from clipflow.live.window.widgets import JumpSlider, button, label
+from clipflow.live.window.player.playback import SystemAudioOutput
+from clipflow.live.window.ui.style import ACCENT, AMBER, BLUE, CARD, DIM, SOFT
+from clipflow.live.window.ui.widgets import JumpSlider, button, label
 
 
 def _time(ms: int) -> str:
@@ -16,35 +17,22 @@ def _time(ms: int) -> str:
     return f"{seconds // 60}:{seconds % 60:02d}"
 
 
-class SystemAudioOutput(QAudioOutput):
-    """Play on the system's default device and follow it when headphones connect or disconnect."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        # Qt picks the default device once, so without this sound stays on a disconnected one.
-        self.devices = QMediaDevices(self)
-        self.devices.audioOutputsChanged.connect(self.follow)
-
-    def follow(self):
-        self.setDevice(QMediaDevices.defaultAudioOutput())
-
-
 class MarkedSlider(JumpSlider):
     """A position bar that shows the marked part, like the seek bar of the player."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.setMinimumHeight(22)
-        self.marks: list[Optional[int]] = [None, None]
+        self.marks: list[Any] = [None, None]  # In and Out in milliseconds, each None until set.
 
-    def paintEvent(self, event):
+    def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
         length = self.maximum() - self.minimum()
         if length <= 0:
             return
         painter = QPainter(self)
         middle = self.height() // 2
-        ends = [None if at is None else 3 + int((self.width() - 6) * (at - self.minimum()) / length) for at in self.marks]
+        ends: list[Any] = [None if at is None else 3 + int((self.width() - 6) * (at - self.minimum()) / length) for at in self.marks]
         if None not in ends:
             painter.fillRect(ends[0], middle - 1, max(2, ends[1] - ends[0]), 3, QColor(BLUE))
         for x in ends:
@@ -59,11 +47,10 @@ class MediaPreview(QWidget):
     The picture toggles the treatment in clip mode and plays or pauses otherwise.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.mode = "image"
-        self.clip: Optional[dict] = None
-        self.span: Optional[tuple[int, int]] = None  # The part of a video to play, in milliseconds.
+        self.clip: Any = None
         self.markable = False  # Whether a part of this sound or video can be marked.
         self.marks: list[Optional[int]] = [None, None]  # In and Out, in milliseconds of the file.
         self.last = 0  # The previous position, to notice playback crossing Out.
@@ -80,14 +67,14 @@ class MediaPreview(QWidget):
         self._build_player()
         self.show_image(None, "")
 
-    def _build_widgets(self):
+    def _build_widgets(self) -> None:
         """Make the picture, the playback row and the marks."""
         self.picture = QLabel()
         self.picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.picture.setMinimumHeight(150)
         self.picture.setStyleSheet(f"background: {CARD}; color: #464D50;")
         self.picture.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.picture.mousePressEvent = self._clicked
+        self.picture.mousePressEvent = self._clicked  # type: ignore[method-assign]
         self.picture.setFocusPolicy(Qt.FocusPolicy.ClickFocus)  # Keys leave the search box.
         self.play = button("play", ACCENT)
         self.play.setMinimumWidth(56)  # Room for "pause" too.
@@ -132,14 +119,13 @@ class MediaPreview(QWidget):
         self.player.setVideoSink(self.sink)
         self.sink.videoFrameChanged.connect(self._video_frame)
         self.player.positionChanged.connect(self._position)
-        self.player.durationChanged.connect(lambda ms: self.seek.setRange(*self.span or (0, max(0, ms))))
-        self.player.mediaStatusChanged.connect(self._ready)
+        self.player.durationChanged.connect(lambda ms: self.seek.setRange(0, max(0, ms)))
         self.player.playbackStateChanged.connect(lambda _: self._buttons())
         self.player.errorOccurred.connect(lambda _, text: self.clock.setText(text[:60] or "Cannot play"))
 
     # Modes
 
-    def stop(self):
+    def stop(self) -> None:
         """Stop sound, video and clip playback; the picture stays."""
         self.loading.stop()
         self.mode = "image"
@@ -147,28 +133,27 @@ class MediaPreview(QWidget):
         self.player.stop()
         self.player.setSource(QUrl())
         self.clip = None
-        self.span = None
         self.markable, self.last = False, 0
         self.clear_marks()
 
-    def _placeholder(self):
+    def _placeholder(self) -> None:
         text = "Play video" if self.mode == "video" else "Preparing preview..."
         self.picture.setText(text)
 
-    def begin_loading(self):
+    def begin_loading(self) -> None:
         """Stop playback without flashing a placeholder between fast selections."""
         self.setEnabled(False)
         self.stop()
         self.loading.start(160)
 
-    def pending_motion(self, image: QImage):
+    def pending_motion(self, image: QImage) -> None:
         """Keep the control row in place while the new animation renders."""
         self.begin_loading()
         if not image.isNull():
             self.loading.stop()
             self._fit(image)
 
-    def set_waveform(self, image: QImage):
+    def set_waveform(self, image: QImage) -> None:
         """Add a waveform without resetting playback or marks."""
         if self.mode == "audio" and not image.isNull():
             self.loading.stop()
@@ -178,13 +163,14 @@ class MediaPreview(QWidget):
             else:
                 self._fit(image)
 
-    def video_poster(self, image: QImage):
+    def video_poster(self, image: QImage) -> None:
         """Fill a pending poster only until the first decoded video frame."""
         if self.mode == "video" and self.waiting_for_frame and not image.isNull():
             self.loading.stop()
             self._fit(image)
 
-    def show_image(self, image: Optional[QImage], text: str = ""):
+    def show_image(self, image: Optional[QImage], text: str = "") -> None:
+        """Show a still picture, or `text` without one."""
         self.stop()
         self.setEnabled(True)
         if image is None or image.isNull():
@@ -194,7 +180,7 @@ class MediaPreview(QWidget):
             self._fit(image)
         self._buttons()
 
-    def start_clip(self, result: dict, labels: tuple[str, str] = ("effect on", "effect off")):
+    def start_clip(self, result: dict, labels: tuple[str, str] = ("effect on", "effect off")) -> None:
         """Loop plain and treated frames of the preview clip, starting with the treatment on."""
         self.stop()
         self.setEnabled(True)
@@ -206,18 +192,16 @@ class MediaPreview(QWidget):
         self._buttons()
 
     def play_media(self, kind: str, path: str, picture: Optional[QImage] = None,
-                   span: Optional[tuple[float, float]] = None, markable: bool = False):
+                   markable: bool = False) -> None:
         """Prepare a video or a sound; `picture` is the still or waveform shown until it plays.
 
         Args:
-            span: Start and end in seconds of the only part to play.
             markable: Let the user mark a shorter part with [ and ].
         """
         self.stop()
         self.setEnabled(True)
         self.waiting_for_frame = kind == "video"
         self.markable = markable
-        self.span = (round(span[0] * 1000), round(span[1] * 1000)) if span else None
         self.mode = kind
         self.wave = picture if kind == "audio" else None
         if picture is not None and not picture.isNull():
@@ -232,7 +216,8 @@ class MediaPreview(QWidget):
 
     # Controls
 
-    def toggle_play(self):
+    def toggle_play(self) -> None:
+        """Play or pause."""
         if self.mode == "clip":
             if self.ticks.isActive():
                 self.ticks.stop()
@@ -246,7 +231,7 @@ class MediaPreview(QWidget):
                     self.player.setPosition(0)
                 start, end = self.marks
                 if end is not None and abs(self.player.position() - end) < 60:  # Hear the marked part again.
-                    self._jump(start or (self.span or (0,))[0])
+                    self._jump(start or 0)
                 self.player.play()
         self._buttons()
 
@@ -254,8 +239,7 @@ class MediaPreview(QWidget):
         """Set In (0) or Out (1) at the current position; `False` when this item has no part to mark."""
         if not self.markable or self.mode not in ("audio", "video") or self.player.duration() <= 0:
             return False
-        first, last = self.span or (0, self.player.duration())
-        self.marks[edge] = min(last, max(first, self.player.position()))
+        self.marks[edge] = min(self.player.duration(), self.player.position())
         start, end = self.marks
         if start is not None and end is not None and start >= end:
             self.marks[1 - edge] = None
@@ -263,7 +247,8 @@ class MediaPreview(QWidget):
         self._show_marks()
         return True
 
-    def clear_marks(self):
+    def clear_marks(self) -> None:
+        """Drop In and Out."""
         self.marks = [None, None]
         self._show_marks()
 
@@ -271,11 +256,10 @@ class MediaPreview(QWidget):
         """Return the marked part in seconds of the file, with an unset edge at the end of the item."""
         if self.marks == [None, None]:
             return None
-        first, last = self.span or (0, self.player.duration())
         start, end = self.marks
-        return (first if start is None else start) / 1000, (last if end is None else end) / 1000
+        return (start or 0) / 1000, (self.player.duration() if end is None else end) / 1000
 
-    def _show_marks(self):
+    def _show_marks(self) -> None:
         self.seek.marks = list(self.marks)
         self.seek.update()
         part = self.part()
@@ -287,18 +271,20 @@ class MediaPreview(QWidget):
     def _has_wave(self) -> bool:
         return self.mode == "audio" and self.wave is not None and self.player.duration() > 0
 
-    def toggle_effect(self):
+    def toggle_effect(self) -> None:
+        """Switch the preview clip between plain and treated."""
         if self.mode == "clip":
             self.with_effect = not self.with_effect
             self._paint_clip()
             self._buttons()
 
     def playing(self) -> bool:
+        """Whether sound, video or the preview clip runs."""
         if self.mode == "clip":
             return self.ticks.isActive()
         return self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
 
-    def _clicked(self, event):
+    def _clicked(self, event: QMouseEvent) -> None:
         if self.mode == "clip":
             self.toggle_effect()
         elif self._has_wave():
@@ -312,18 +298,18 @@ class MediaPreview(QWidget):
         elif self.mode in ("audio", "video"):
             self.toggle_play()
 
-    def _seek(self, value: int):
+    def _seek(self, value: int) -> None:
         if self.mode == "clip" and self.clip:
             self.clip_frame = value
             self._paint_clip()
         elif self.mode in ("audio", "video"):
             self._jump(value)
 
-    def _jump(self, ms: int):
+    def _jump(self, ms: int) -> None:
         self.last = ms  # A jump over Out is not playback reaching it.
         self.player.setPosition(ms)
 
-    def _buttons(self):
+    def _buttons(self) -> None:
         if not self.isEnabled():
             return
         playable = self.mode != "image"
@@ -340,17 +326,17 @@ class MediaPreview(QWidget):
 
     # Painting
 
-    def _fit(self, image: QImage):
+    def _fit(self, image: QImage) -> None:
         size = QSize(max(200, self.picture.width() - 12), 300)
         self.picture.setPixmap(QPixmap.fromImage(image.scaled(
             size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)))
 
-    def _tick(self):
+    def _tick(self) -> None:
         if self.clip:
             self.clip_frame = (self.clip_frame + 1) % len(self.clip["plain"])
             self._paint_clip()
 
-    def _paint_clip(self):
+    def _paint_clip(self) -> None:
         pixels = self.clip["treated" if self.with_effect else "plain"][self.clip_frame]
         height, width = pixels.shape[:2]
         self._fit(QImage(pixels.tobytes(), width, height, 3 * width, QImage.Format.Format_RGB888))
@@ -358,7 +344,7 @@ class MediaPreview(QWidget):
         fps = self.clip.get("fps") or 24
         self.clock.setText(f"{self.clip_frame / fps:4.2f}s")
 
-    def _video_frame(self, frame):
+    def _video_frame(self, frame: QVideoFrame) -> None:
         if self.mode == "video":
             image = frame.toImage()
             if not image.isNull():
@@ -366,30 +352,22 @@ class MediaPreview(QWidget):
                 self.loading.stop()
                 self._fit(image)
 
-    def _ready(self, status):
-        if self.span and status == QMediaPlayer.MediaStatus.LoadedMedia:
-            self.player.setPosition(self.span[0])
-
-    def _position(self, ms: int):
+    def _position(self, ms: int) -> None:
         if self.mode not in ("audio", "video"):
-            return
-        if self.span and ms >= self.span[1]:
-            self.player.pause()
-            self._jump(self.span[0] if self.marks[0] is None else self.marks[0])
             return
         start, end = self.marks
         crossed = end is not None and self.last < end <= ms and self.playing()
         self.last = ms
         if crossed:
             self.player.pause()
-            self._jump(start if start is not None else (self.span or (0,))[0])
+            self._jump(start or 0)
             return
         self.seek.follow(ms)
         self.clock.setText(f"{_time(ms)} / {_time(self.player.duration())}")
         if self._has_wave():
             self._paint_wave(ms)
 
-    def _paint_wave(self, ms: int):
+    def _paint_wave(self, ms: int) -> None:
         """Draw the waveform with its played part, the marked part and the playhead."""
         assert self.wave is not None
         image = self.wave.copy()

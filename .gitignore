@@ -15,12 +15,14 @@ build/
 .clipflow-library/
 .clipflow-models/
 .clipflow-recipes/
+/masks/registry.masks.lock
 output/
 
 # Private working material and retired tools
 /docs/
 /article/
-/benchmarks/
+/benchmarks/*
+!/benchmarks/basic_*.py
 /examples/
 /extensions/
 /scripts/
@@ -30,6 +32,7 @@ output/
 *.bundle
 
 # Temporary Artifacts
+/tmp/
 .coverage
 .coverage.*
 htmlcov/
@@ -66,7 +69,6 @@ Thumbs.db
 
 # JSON files (exclude runtime artifacts, preserve config & fixtures)
 *.json
-!clipflow/picture/effects/visual_recipes.json
 !clipflow/setup/onnx_models.json
 !/.codex/hooks.json
 !/.claude/settings.json

@@ -1,20 +1,25 @@
-"""Find every edit made in a workspace and keep each one restorable.
+"""Find every edit made in a workspace, keep each one restorable and start one from a video.
 
 One edit is one Live session. Several can share an `output/live` folder, and only one is active there.
 """
 
 import json
 import logging
+import shutil
+import tempfile
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
+from clipflow.core import processes
 from clipflow.core.files import write_json_atomic
+from clipflow.core.workspace import VIDEO_SUFFIXES
 from clipflow.live.edits.versions import (
     SESSIONS,
     active_files,
     current_session,
     publish,
+    revision_key,
     revisions,
     session_files,
     session_id,
@@ -28,22 +33,7 @@ AGENT_ACTIVE = 300  # Seconds after its last call during which an agent counts a
 OUTPUT_FOLDERS = ("live", "mcp", "final", "work")
 
 
-def previews(root: Path) -> list[Path]:
-    """Completed MCP project previews, oldest first."""
-    found = [p for p in (root / "output/mcp").glob("project-*/preview.mp4") if p.with_name("report.json").is_file()]
-    return sorted(found, key=lambda p: p.stat().st_mtime_ns)
-
-
-def seed(root: Path) -> Path:
-    """Create a Live history from finished previews when a workspace has none."""
-    folder = root / "output/live"
-    if not folder.exists():
-        for video in previews(root):
-            publish(video, folder, why="An earlier preview, found when this project opened in Live.")
-    return folder
-
-
-def stored(path: Path, default):
+def stored(path: Path, default: Any) -> Any:
     """Read a JSON file of a Live folder, or return `default` when it is missing or damaged."""
     try:
         if path.is_file() and not path.is_symlink():
@@ -76,8 +66,7 @@ def title(folder: Path, session: Optional[str] = None) -> str:
     return "" if name == "Live" else name
 
 
-def announce(folder: Path, title: Optional[str] = None, phrase: Optional[str] = None,
-             status: Optional[str] = None) -> None:
+def announce(folder: Path, title: Optional[str] = None, phrase: Optional[str] = None) -> None:
     """Show the agent's words in the player without opening it.
 
     Args:
@@ -92,8 +81,6 @@ def announce(folder: Path, title: Optional[str] = None, phrase: Optional[str] = 
         session = dict(title=title[:70], previous=list(revisions(folder)), started=time.time(), **picked)
     else:
         session = json.loads(path.read_text(encoding="utf8")) if path.is_file() else dict(title="Live", previous=[])
-    if title is not None or status is not None:
-        session["message"] = (status or "")[:240]
     if phrase is not None:
         session["phrase"] = " ".join(phrase.split())[:80]
     session["updated"] = time.time()
@@ -103,6 +90,11 @@ def announce(folder: Path, title: Optional[str] = None, phrase: Optional[str] = 
 def _picked(row: dict) -> dict:
     """The size and frame rate the user picked for a session; see `clipflow.live.edits.edit_format`."""
     return {key: row[key] for key in ("size", "size_note", "fps") if row.get(key)}
+
+
+def _kept(row: dict) -> dict:
+    """What a session keeps while another one is active: the picked format and the video it was opened from."""
+    return _picked(row) | {key: row[key] for key in ("input", "initial") if row.get(key)}
 
 
 def archive(folder: Path) -> None:
@@ -117,7 +109,7 @@ def archive(folder: Path) -> None:
     saved = [s for s in stored(folder / SESSIONS, []) if isinstance(s, dict) and s.get("started") != started]
     saved.append(dict(started=started, title=str(current.get("title") or "Live")[:70],
                       phrase=str(current.get("phrase") or "")[:80],
-                      revisions=active, archived=time.time(), **_picked(current)))
+                      revisions=active, **_kept(current)))
     write_json_atomic(folder / SESSIONS, saved[-50:])
 
 
@@ -147,13 +139,10 @@ def _sessions(folder: Path, available: dict[str, Path]) -> list[dict]:
 
 def agent_seen(folder: Path) -> Optional[float]:
     """When an agent last called ClipFlow for this folder's active session, or None."""
-    times = []
-    for name in (".activity.json", ".journal.sqlite3"):
-        try:
-            times.append((folder / name).stat().st_mtime)
-        except OSError:
-            continue
-    return max(times, default=None)
+    try:
+        return (folder / ".journal.sqlite3").stat().st_mtime
+    except OSError:
+        return None
 
 
 def working(seen: Optional[float]) -> bool:
@@ -170,8 +159,24 @@ def restore(folder: Path, key: str) -> None:
     archive(folder)
     hidden = [r for r in revisions(folder) if r not in match["revisions"]]
     write_json_atomic(folder / ".session.json", dict(title=match["title"], previous=hidden, started=started,
-                                                    updated=time.time(), message="Reopened",
-                                                    phrase=match.get("phrase", ""), **_picked(match)))
+                                                    updated=time.time(),
+                                                    phrase=match.get("phrase", ""), **_kept(match)))
+
+
+def reopen(folder: Path, source: str) -> Optional[Path]:
+    """Return to the session opened from a video and give its first version, or None when there is none.
+
+    Args:
+        source: The `revision_key` of the video.
+    """
+    files = {path.name: path for path in revisions(folder).values()}
+    current = _current(folder)
+    for row in (current, *reversed(stored(folder / SESSIONS, []))):
+        if isinstance(row, dict) and row.get("input") == source and row.get("initial") in files:
+            if row is not current:
+                restore(folder, session_id(row["started"]))
+            return files[row["initial"]]
+    return None
 
 
 def change(folder: Path, key: str, **values) -> None:
@@ -190,14 +195,11 @@ def change(folder: Path, key: str, **values) -> None:
 def _edits(name: str, root: Path, base: Path) -> list[dict]:
     """Describe each edit in one folder; `name` is empty for the workspace itself."""
     folder = root / "output/live"
-    common = dict(live=str(folder), root=str(root), place=(root if name else folder).relative_to(base).as_posix(), kind="live", session=None,
-                  active=True, versions=0, modified=0, to_check=0, waiting=0, agent=None,
-                  latest=None)
+    common = dict(live=str(folder), place=(root if name else folder).relative_to(base).as_posix(), kind="live",
+                  session=None, active=True, versions=0, modified=0, to_check=0, waiting=0, agent=None, latest=None)
     try:
         if not folder.is_dir():
-            found = previews(root)
-            return [dict(common, name=name or "Untitled", kind="previews", versions=len(found), latest=str(found[-1]),
-                         modified=found[-1].stat().st_mtime)] if found else []
+            return []
         files = revisions(folder)
         try:
             notes = live_feedback.states(folder)
@@ -234,3 +236,57 @@ def scan(base: Path) -> list[dict]:
             if root.is_dir() and not root.is_symlink() and (parent != output or root.name not in OUTPUT_FOLDERS):
                 rows.extend(_edits(root.name, root, base))
     return sorted(rows, key=lambda r: r["modified"], reverse=True)
+
+
+OPENED = "The video opened in the player as the starting version."
+
+
+def open_video(source: Path, folder: Path) -> Path:
+    """Start a V0 session, preserving older snapshots. Reopening the same source returns to its session."""
+    import av
+
+    source = source.resolve(strict=True)
+    if not source.is_file() or source.suffix.lower() not in VIDEO_SUFFIXES:
+        raise ValueError("Choose a local MP4, M4V, MOV, MKV, WebM or AVI video.")
+    folder.mkdir(parents=True, exist_ok=True)
+    session = folder / ".session.json"
+    key = revision_key(source)
+    if item := reopen(folder, key):
+        return item
+    previous = revisions(folder)
+    with av.open(str(source), options={"protocol_whitelist": "file"}) as movie:
+        if not movie.streams.video:
+            raise ValueError("No video stream.")
+        stream = movie.streams.video[0]
+        # Rotated phone footage needs a rendered copy with the displayed dimensions.
+        compatible = (stream.codec_context.name == "h264"
+                      and stream.codec_context.pix_fmt in ("yuv420p", "yuvj420p")
+                      and (not movie.streams.audio or movie.streams.audio[0].codec_context.name == "aac")
+                      and not getattr(next(movie.decode(stream), None), "rotation", 0))
+    archive(folder)  # Before the copy, which would join the old session.
+    if compatible and source.suffix.lower() == ".mp4":
+        snapshot = publish(source, folder, why=OPENED)
+    else:
+        if not shutil.which("ffmpeg"):
+            raise ValueError("This video needs FFmpeg for a playback copy. Install FFmpeg and add it to PATH.")
+        with tempfile.TemporaryDirectory(prefix="live-import-") as tmp:
+            output = Path(tmp) / "V0.mp4"
+
+            def convert(*codecs: str) -> bool:
+                result = processes.run([
+                    "ffmpeg", "-nostdin", "-y", "-v", "error", "-protocol_whitelist", "file", "-i", str(source),
+                    "-map", "0:v:0", "-map", "0:a:0?", *codecs, "-movflags", "+faststart", str(output),
+                ], capture_output=True, creationflags=processes.HIDDEN)
+                return result.returncode == 0
+
+            copied = compatible and source.suffix.lower() in (".mov", ".m4v", ".mkv") and convert("-c", "copy")
+            if not copied and not convert(
+                "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-crf", "17", "-preset", "veryfast", "-fps_mode", "passthrough", "-c:a", "aac",
+            ):
+                raise ValueError("FFmpeg could not prepare a local playback copy.")
+            snapshot = publish(output, folder, why=OPENED)
+    now = time.time()
+    write_json_atomic(session, dict(title=source.stem, previous=list(previous), input=key,
+                                    initial=snapshot.name, started=now, updated=now))
+    return snapshot

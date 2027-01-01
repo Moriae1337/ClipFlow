@@ -1,18 +1,20 @@
-"""Shape what a tool returns: compact JSON, labelled pictures and tool names the agent knows."""
+"""Shape what a tool returns: compact JSON and labelled pictures."""
 
 import base64
 import json
-import re
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from mcp.types import ImageContent
+
+Reply = list  # Content blocks of one tool result. No tool declares structured output.
 
 
-def compact_blocks(result):
-    """Remove FastMCP indentation without changing structured data, media or numeric literals."""
-    parts = result[0] if isinstance(result, tuple) else result
-    if not isinstance(parts, list):
-        return result
+def compact_blocks(parts: Reply) -> Reply:
+    """Remove FastMCP indentation without changing media or numeric literals."""
     updated = None
     for index, part in enumerate(parts):
-        if getattr(part, "type", None) != "text" or not part.text.startswith(("{\n", "[\n")):
+        if part.type != "text" or not part.text.startswith(("{\n", "[\n")):
             continue
         try:
             json.loads(part.text)
@@ -23,16 +25,14 @@ def compact_blocks(result):
         if updated is None:
             updated = parts.copy()
         updated[index] = part.model_copy(update={"text": text})
-    if updated is None:
-        return result
-    return (updated, *result[1:]) if isinstance(result, tuple) else updated
+    return parts if updated is None else updated
 
 
-def image_content(data: bytes, mime: str = "image/jpeg"):
-    """Encode one image for an MCP response."""
+def image_content(data: bytes) -> "ImageContent":
+    """Encode one JPEG for an MCP response."""
     from mcp.types import ImageContent
 
-    return ImageContent(type="image", mimeType=mime, data=base64.b64encode(data).decode("ascii"))
+    return ImageContent(type="image", mimeType="image/jpeg", data=base64.b64encode(data).decode("ascii"))
 
 
 def with_sheets(result: dict, title: str, caption: str) -> list:
@@ -45,31 +45,3 @@ def with_sheets(result: dict, title: str, caption: str) -> list:
         parts.append(TextContent(type="text", text=f"{title} sheet {number}: {caption}"))
         parts.append(image_content(sheet))
     return parts
-
-
-_NAMES = {
-    "separate_audio": "prepare_audio",
-    "segment_mask": "edit_visuals(action='segment')", "find_lines": "prepare_audio(action='lines')",
-}
-_PATTERN = re.compile(r"\b(?:" + "|".join(_NAMES) + r")\b")
-
-
-def agent_names(text):
-    """Replace the operation names inside a message with the tools an agent can call."""
-    return _PATTERN.sub(lambda match: _NAMES[match.group()], text)
-
-
-def plain_error(name, error):
-    """Name the tool once and say what a bare missing key means.
-
-    Operations run inside a compact tool, so each layer used to repeat "Error executing tool".
-    """
-    from mcp.server.fastmcp.exceptions import ToolError
-
-    root = error
-    while root.__cause__ is not None:
-        root = root.__cause__
-    text = re.sub(r"Error executing tool \w+: ", "", str(error))
-    if type(root) is KeyError:
-        text = f"Missing field or unknown name {root}. Check the arguments."
-    return ToolError(f"Error executing tool {name}: {text}")

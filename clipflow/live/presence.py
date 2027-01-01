@@ -5,6 +5,7 @@ import hashlib
 import os
 import sys
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from ctypes import wintypes
 from pathlib import Path
@@ -13,7 +14,9 @@ from typing import Any
 from clipflow.core.project_folder import settings_file
 
 
-def _function(library, name, result, *arguments):
+def _function(library: str, name: str, result: Any, *arguments) -> Any:
+    if sys.platform != "win32":
+        raise OSError("Expected Windows")
     function = getattr(ctypes.WinDLL(library, use_last_error=True), name)
     function.restype = result
     function.argtypes = arguments
@@ -34,7 +37,7 @@ def _lock_file(folder: Path, role: str) -> Path:
 
 
 @contextmanager
-def _locked(path: Path, shared: bool = False, wait: float = 0.0):
+def _locked(path: Path, shared: bool = False, wait: float = 0.0) -> Iterator[bool]:
     """Hold a lock that the system drops when its process ends; yields False if others keep it past `wait` seconds."""
     import fcntl
 
@@ -54,7 +57,7 @@ def _locked(path: Path, shared: bool = False, wait: float = 0.0):
         yield True  # Closing the file releases the lock.
 
 
-def _create_mutex(name: str):
+def _create_mutex(name: str) -> Any:
     create = _function(
         "kernel32", "CreateMutexW", wintypes.HANDLE, ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR
     )
@@ -62,7 +65,7 @@ def _create_mutex(name: str):
 
 
 @contextmanager
-def listener(folder: Path):
+def listener(folder: Path) -> Iterator[None]:
     """Keep an OS-owned registration alive only while the viewer is open."""
     if sys.platform != "win32":
         # The wait outlasts another process asking whether the folder is open.
@@ -78,16 +81,13 @@ def listener(folder: Path):
         _close(handle)
 
 
-def _close(handle):
+def _close(handle: Any) -> None:
     _function("kernel32", "CloseHandle", wintypes.BOOL, wintypes.HANDLE)(handle)
 
 
 @contextmanager
-def writer(folder: Path, *, publish: bool = False):
-    """Serialize short updates across processes, allowing publication without an open viewer."""
-    if not publish and not watched(folder):
-        yield False
-        return
+def writer(folder: Path) -> Iterator[bool]:
+    """Let one process at a time publish to a folder; yields False when another one holds it for too long."""
     with _exclusive(folder, "writer", 500) as acquired:
         yield acquired
 
@@ -98,7 +98,7 @@ def player_name() -> str:
 
 
 @contextmanager
-def player():
+def player() -> Iterator[bool]:
     """Claim the window before construction, releasing it even if the process dies."""
     with _exclusive(settings_file().resolve(), "player", 50) as acquired:
         yield acquired
@@ -110,7 +110,7 @@ def player_open() -> bool:
 
 
 @contextmanager
-def _exclusive(folder: Path, role: str, timeout_ms: int):
+def _exclusive(folder: Path, role: str, timeout_ms: int) -> Iterator[bool]:
     if sys.platform != "win32":
         with _locked(_lock_file(folder, role), wait=timeout_ms / 1000) as acquired:
             yield acquired

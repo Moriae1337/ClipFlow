@@ -1,1 +1,1 @@
-"""Overlay libraries, packages and timing."""
+"""Find, save, download and place overlays."""

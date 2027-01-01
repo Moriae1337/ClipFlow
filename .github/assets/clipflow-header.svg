@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 206" width="1120" height="206" role="img" aria-labelledby="title desc">
+  <title id="title">ClipFlow</title>
+  <desc id="desc">The ClipFlow prompt beside a green motion curve and an amber waveform aligned at the playhead.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#0b0c0d"/>
+      <stop offset="1" stop-color="#131b1b"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#394744"/>
+    </pattern>
+    <linearGradient id="area" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#8de6a7" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#8de6a7" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1120" height="206" rx="20" fill="url(#background)"/>
+  <g transform="translate(42 44) scale(.094)">
+    <rect x="78" y="80" width="1100" height="1093" rx="190" fill="#0b0c0d" stroke="#3b3b3b" stroke-width="12"/>
+    <path d="M232 400H327L583 625 327 857H230V778L417 625 232 478Z" fill="#8de6a7"/>
+    <path d="M541 700H684V760H541ZM714 700H857V760H714ZM888 700H1031V760H888Z" fill="#f8ab50"/>
+  </g>
+  <g fill="#f5f7f6" fill-rule="evenodd" transform="translate(177 67) scale(.94)">
+    <path d="M62 24H48Q45 12 33 12C21 12 15 21 15 35S21 58 33 58Q45 58 48 46H62C60 61 49 70 33 70 13 70 0 56 0 35S13 0 33 0Q58 0 62 24Z"/>
+    <path d="M70 1H83V69H70ZM93 18H106V69H93Z"/>
+    <circle cx="99.5" cy="6" r="7.2"/>
+    <path d="M116 18H129V25Q134 17 145 17C159 17 167 28 167 43.5S159 70 145 70Q134 70 129 62V87H116ZM129 43.5Q129 59 141 59T153 43.5 141 28 129 43.5Z"/>
+    <path d="M176 1H222V13H190V30H218V42H190V69H176ZM230 1H243V69H230Z"/>
+    <path d="M251 43.5C251 27 261 17 277 17S303 27 303 43.5 293 70 277 70 251 60 251 43.5ZM265 43.5Q265 59 277 59T289 43.5 277 28 265 43.5Z"/>
+    <path d="M305 18H319L328 53 338 18H350L360 53 369 18H383L367 69H354L344 36 334 69H321Z"/>
+  </g>
+  <rect x="576" y="16" width="518" height="174" fill="url(#grid)"/>
+  <path d="M578 103C692 103 684 44 770 44S868 99 944 99 1011 65 1082 65V124H578Z" fill="url(#area)"/>
+  <path d="M578 103C692 103 684 44 770 44S868 99 944 99 1011 65 1082 65" stroke="#8de6a7" stroke-width="4" stroke-linecap="round" fill="none"/>
+  <path d="M684 44H856M880 99H1008" stroke="#8de6a7" stroke-width="1.5" opacity=".65"/>
+  <g fill="#8de6a7">
+    <circle cx="684" cy="44" r="4"/><circle cx="856" cy="44" r="4"/>
+    <circle cx="880" cy="99" r="4"/><circle cx="1008" cy="99" r="4"/>
+    <path d="M944 89l10 10-10 10-10-10Z"/>
+  </g>
+  <path stroke="#f8ab50" stroke-width="5" stroke-linecap="round" d="
+    M578 149v4m8-8v12m8-10v8m8-11v14m8-16v18m8-24v30m8-38v46m8-40v34
+    M642 142v18m8-15v12m8-21v30m8-24v18m8-15v12m8-9v6m8-8v10m8-7v4
+    M706 148v6m8-7v8m8-10v12m8-18v24m8-20v16m8-23v30m8-37v44m8-50v56
+    M770 117v68m8-60v52m8-47v42m8-33v24m8-30v36m8-29v22m8-18v14m8-21v28
+    M834 141v20m8-14v8m8-12v16m8-11v6m8-8v10m8-7v4m8-5v6m8-11v16
+    M898 139v24m8-31v38m8-29v20m8-16v12m8-17v22m8-31v40m8-45v50m8-41v32
+    M962 140v22m8-17v12m8-16v20m8-13v6m8-8v10m8-9v8m8-7v6m8-10v14
+    M1026 143v16m8-21v26m8-21v16m8-20v24m8-19v14m8-10v6m8-8v10m8-7v4"/>
+  <path d="M770 20V190" stroke="#f5f7f6" stroke-width="2"/>
+  <path d="M761 14h18v9l-9 8-9-8ZM770 33l11 11-11 11-11-11Z" fill="#f5f7f6"/>
+</svg>

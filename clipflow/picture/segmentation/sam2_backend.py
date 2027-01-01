@@ -1,7 +1,7 @@
 """Load local SAM 2.1 predictors and segment individual frames."""
 
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from functools import partial
 from importlib.util import find_spec
 from pathlib import Path
@@ -17,7 +17,7 @@ from clipflow.core.paths import model_directory
 class SamVideoTracker:
     """Reuse the video predictor while keeping each shot's memory separate."""
 
-    def __init__(self, model: str = "balanced"):
+    def __init__(self, model: str = "balanced") -> None:
         folder = active_onnx_folder(model)
         self.exported = folder is not None
         if folder is not None:
@@ -112,17 +112,15 @@ class SamVideoTracker:
 
 Points = tuple[tuple[float, float], ...]
 
-MODELS = {
-    "tiny": ("sam2.1_hiera_t.yaml", "tiny.pt"),
-}
-
-PRESETS = {
+MODELS = {"tiny": ("sam2.1_hiera_t.yaml", "tiny.pt")}  # Configuration and weights.
+PRESETS = {  # Model and the side of its square input.
     "fast": ("tiny", 512),
     "balanced": ("tiny", 1024),
 }
 
 
 def _preset(model: str) -> tuple[str, int]:
+    """Return the model behind a preset or model name and its input size."""
     if model in PRESETS:
         return PRESETS[model]
     if model in MODELS:
@@ -159,7 +157,8 @@ def resolve_model(model: str) -> tuple[str, Path, str, list[str]]:
     root = _sam_directory()
     weights = root / filename
     if not weights.is_file():
-        ready = [preset for preset in PRESETS if onnx_folder(preset) or (root / MODELS[PRESETS[preset][0]][1]).is_file()]
+        # Both presets share the missing PyTorch checkpoint.
+        ready = [preset for preset in PRESETS if onnx_folder(preset)]
         raise FileNotFoundError(f"Missing SAM weights: {weights}. Installed models: {', '.join(ready) or 'none'}.")
 
     try:
@@ -178,7 +177,7 @@ def resolve_model(model: str) -> tuple[str, Path, str, list[str]]:
     return f"configs/sam2.1/{config}", weights, device, overrides
 
 
-def build_video_predictor(model: str):
+def build_video_predictor(model: str) -> Any:
     """Build a forward tracker using the same local checkpoints as image segmentation."""
     config, weights, device, overrides = resolve_model(model)
     try:
@@ -192,13 +191,14 @@ def build_video_predictor(model: str):
         )
 
 
-def select_mask(masks, scores, box, positive=(), negative=()):
-    """Prefer nonempty predictions satisfying prompts, then balance confidence and box spill."""
+def select_mask(masks: Sequence[np.ndarray], scores: Sequence[float], box: np.ndarray, positive: Points = (),
+                negative: Points = ()) -> int:
+    """Return the index of the mask that satisfies the points, then balances confidence and spill over the box."""
     left, top = np.floor(box[:2]).astype(int)
     right, bottom = np.ceil(box[2:]).astype(int)
     ranked = []
     for i, (mask, confidence) in enumerate(zip(masks, scores)):
-        area = np.count_nonzero(mask)
+        area = int(np.count_nonzero(mask))
         if not area or not np.isfinite(confidence):
             continue
         misses = sum(not mask[int(y), int(x)] for x, y in positive)
@@ -217,7 +217,7 @@ def select_mask(masks, scores, box, positive=(), negative=()):
 class SamSegmenter:
     """Generate foreground masks using local SAM 2.1 weights."""
 
-    def __init__(self, model: str = "balanced"):
+    def __init__(self, model: str = "balanced") -> None:
         self.model_name, self.resolution = _preset(model)
         folder = active_onnx_folder(model)
         if folder is not None:

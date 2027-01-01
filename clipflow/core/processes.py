@@ -5,15 +5,18 @@ reads the null device, and each finished `run` or `check_output` is timed with `
 as `process.<program>` when `CLIPFLOW_PROFILE` is set.
 """
 
+import errno
 import json
 import os
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from tempfile import TemporaryFile
 from threading import Lock
-from typing import Any, Iterator
+from typing import Any, BinaryIO, cast
 
 # Keeps a child's console window off the screen on Windows; other systems open none.
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -29,21 +32,7 @@ def isolated_python(script: str, *args: str) -> list[str]:
     return [sys.executable, "-I", "-c", bootstrap + script, str(root), *args]
 
 
-@contextmanager
-def timed_operation(name: str, **metrics) -> Iterator[dict]:
-    """Record the wall time of a `with` block as `name`; add metrics to the yielded dict.
-
-    Like `record_operation` it writes only when `CLIPFLOW_PROFILE` is set, and it records even when
-    the block raises.
-    """
-    clock = time.monotonic()
-    try:
-        yield metrics
-    finally:
-        record_operation(name, time.monotonic() - clock, **metrics)
-
-
-def record_operation(name, seconds, **metrics):
+def record_operation(name: str, seconds: float, **metrics: Any) -> None:
     """Append opt-in local timing data without collecting prompts, paths or media."""
     path = os.environ.get("CLIPFLOW_PROFILE")
     if not path:
@@ -58,7 +47,7 @@ def record_operation(name, seconds, **metrics):
         return
 
 
-def _isolated(command, options: dict) -> dict:
+def _isolated(command: Any, options: dict) -> dict:
     """Isolate stdin and keep system media tools independent of the frozen player."""
     if program_name(command) in {"ffprobe", "ffmpeg"}:
         if HIDDEN:
@@ -86,7 +75,7 @@ def program_name(command: Any) -> str:
     return os.path.splitext(os.path.basename(text.strip('"')))[0].lower() or "unknown"
 
 
-def _timed(launch, command, options: dict):
+def _timed(launch: Callable[..., Any], command: Any, options: dict) -> Any:
     """Run `launch` and record its wall time even when it raises."""
     clock = time.monotonic()
     returncode = None
@@ -101,19 +90,59 @@ def _timed(launch, command, options: dict):
         record_operation(f"process.{program_name(command)}", time.monotonic() - clock, returncode=returncode)
 
 
-def run(command, **options) -> subprocess.CompletedProcess:
+def run(command: Any, **options: Any) -> subprocess.CompletedProcess:
     """Call `subprocess.run` with an isolated stdin; see the module docstring."""
     return _timed(subprocess.run, command, options)
 
 
-def check_output(command, **options):
+def check_output(command: Any, **options: Any) -> Any:
     """Call `subprocess.check_output` with an isolated stdin; see the module docstring."""
     return _timed(subprocess.check_output, command, options)
 
 
-def popen(command, **options) -> subprocess.Popen:
+def popen(command: Any, **options: Any) -> subprocess.Popen:
     """Start `subprocess.Popen` with an isolated stdin; the caller owns the process lifetime."""
     return subprocess.Popen(command, **_isolated(command, options))
+
+
+def _stopped(process: subprocess.Popen, error: OSError) -> bool:
+    """Return whether a failed write means that the program at the other end of the pipe has quit."""
+    if error.errno not in (errno.EPIPE, errno.EINVAL):  # Windows reports a closed pipe as either.
+        return False
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
+
+
+@contextmanager
+def feed(command: list[str], problem: str) -> Iterator[BinaryIO]:
+    """Start an encoder and yield the pipe for its raw frames, then wait until it finishes.
+
+    Args:
+        problem: Start of the error message, before the encoder's own words.
+
+    Raises:
+        RuntimeError: The encoder failed or quit early.
+    """
+    # A file takes any amount of messages while the encoder waits for more frames.
+    with TemporaryFile() as log, popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log) as process:
+        stream, failure = cast(BinaryIO, process.stdin), None
+        try:
+            yield stream
+            stream.close()
+        except BaseException as error:
+            if not isinstance(error, OSError) or not _stopped(process, error):
+                process.kill()
+                raise
+            failure = error
+        finally:
+            with suppress(OSError):
+                stream.close()
+        if process.wait() or failure:
+            log.seek(0)
+            raise RuntimeError(f"{problem}: {log.read().decode(errors='replace').strip()[-1500:]}") from failure
 
 
 def run_checked(command: list[str]) -> None:

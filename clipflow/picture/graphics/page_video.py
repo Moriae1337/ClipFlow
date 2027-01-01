@@ -8,8 +8,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from clipflow.core import processes
-from clipflow.core.paths import hyperframes_paths
 from clipflow.core.workspace import Workspace
+from clipflow.picture.graphics.tools import hyperframes_paths
 
 TIMEOUT = 1800
 

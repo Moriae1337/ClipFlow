@@ -1,19 +1,23 @@
 """Draw and play the library's previews: thumbnails, waveforms and an item on the built-in clip."""
 
 import hashlib
+from functools import lru_cache
 from pathlib import Path
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
-from clipflow.core.workspace import VIDEO_SUFFIXES, Workspace
-from clipflow.live.library.library_data import Library
-from clipflow.live.soundtrack import decoded
+from clipflow.core.workspace import VIDEO_SUFFIXES
+from clipflow.live.library.library_data import Library, audition
+from clipflow.live.media import decoded
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 def _name(*parts) -> str:
     return hashlib.sha256("|".join(map(str, parts)).encode()).hexdigest()[:24]
 
 
-def _write_png(pixels, target: Path) -> Path:
+def _write_png(pixels: "np.ndarray", target: Path) -> Path:
     import cv2
 
     ok, data = cv2.imencode(".png", pixels)
@@ -25,29 +29,21 @@ def _write_png(pixels, target: Path) -> Path:
     return target
 
 
-def thumbnail(video: Path, folder: Path, width: int = 224, at: Optional[float] = None) -> Path:
-    """Write a PNG of the frame at `at` seconds, or about a third in, reusing it while the file is unchanged."""
+def thumbnail(video: Path, folder: Path, width: int) -> Path:
+    """Write a PNG of the frame about a third in, reusing it while the file is unchanged."""
     import av
     import cv2
 
     info = video.stat()
-    target = folder / f"{_name(video.resolve(), info.st_size, info.st_mtime_ns, width, at)}.png"
+    target = folder / f"{_name(video.resolve(), info.st_size, info.st_mtime_ns, width)}.png"
     if target.is_file():
         return target
     folder.mkdir(parents=True, exist_ok=True)
     with av.open(str(video)) as movie:
         stream = movie.streams.video[0]
-        if at is not None:
-            stream.thread_type = "AUTO"
-            movie.seek(int(at * 1_000_000) + (movie.start_time or 0), backward=True)
-            begin = float((stream.start_time or 0) * stream.time_base)
-            for frame in movie.decode(stream):  # A seek lands on an earlier keyframe, often in another shot.
-                if (frame.time or 0) - begin >= at:
-                    break
-        else:
-            if movie.duration:
-                movie.seek(int(movie.duration / 3), backward=True)
-            frame = next(movie.decode(stream))
+        if movie.duration:
+            movie.seek(int(movie.duration / 3), backward=True)
+        frame = next(movie.decode(stream))
         pixels = frame.to_ndarray(format="bgra" if "a" in frame.format.name else "bgr24")
     if pixels.shape[2] == 4:  # Graphics often carry alpha; show them over a dark checker.
         import numpy as np
@@ -67,8 +63,7 @@ def waveform(sound: Path, folder: Path) -> Path:
 
     width, height = 448, 120
     info = sound.stat()
-    scale = "wave-full"
-    target = folder / f"{_name(sound.resolve(), info.st_size, info.st_mtime_ns, scale)}.png"
+    target = folder / f"{_name(sound.resolve(), info.st_size, info.st_mtime_ns)}.png"
     if target.is_file():
         return target
     folder.mkdir(parents=True, exist_ok=True)
@@ -95,37 +90,33 @@ def preview(library: Library, category: str, key: str, folder: Path) -> dict:
 
     `play` is `audio` or `video` with the file in `media`; `motion` asks for the item on the preview clip.
     """
-    import cv2
-
     item = library.find(category, key)
     result = dict(item, play=None, media=None, motion=False)
     image: Optional[Path] = None
     path = Path(item["path"]) if item.get("path") else None
     present = path is not None and path.is_file()
-    if item["kind"] == "python":
-        from clipflow.picture.effects.python.python_library import CustomVFXLibrary
+    if key.startswith("afx:"):
+        media = audition(key[4:], folder)
+        image = waveform(media, folder)
+        result.update(play="audio", media=str(media))
+    elif item["kind"] == "python":
+        from clipflow.picture.effects.custom_library import CustomVFXLibrary
 
+        api = CustomVFXLibrary(library.base)
         try:
-            package = CustomVFXLibrary(library.base).inspect(item["slug"], personal=item["scope"] == "personal")
-            if key != "python:" + package["revision"]:
+            package = api.inspect(item["slug"], personal=item["scope"] == "personal")
+            if key != api.key_prefix + package["revision"]:
                 raise ValueError("The selected effect changed. Refresh the library.")
-            movie = Path(package["path"]) / "preview.mp4"
-            image = thumbnail(movie, folder, width=448)
-            result.update(play="video", media=str(movie), path=str(movie))
+            media = Path(package["path"]) / api.preview_file
+            image = thumbnail(media, folder, width=448)
+            result.update(play="video", media=str(media), path=str(media))
         except (OSError, ValueError) as error:
             result["problem"] = str(error)[:240]
-    elif category in ("effects", "transitions"):
-        from clipflow.picture.trials import visual_catalog as vfx
-
+    elif category == "effects":
         target = folder / f"{_name('vfx', key)}.png"
         if not target.is_file():
             folder.mkdir(parents=True, exist_ok=True)
-            if key.startswith("fx:"):
-                from clipflow.picture.effects.preview import sample_rgb
-
-                _write_png(_basic(key, [sample_rgb(0, 0)])[0][..., ::-1], target)
-            else:
-                _write_png(cv2.cvtColor(vfx.preview(Workspace(library.base), key), cv2.COLOR_RGB2BGR), target)
+            _write_png(motion(key, [_sample(0, 0, 480, 270)])[1][0][..., ::-1], target)
         image, result["motion"] = target, True
     elif path is None or not present:
         result["missing"] = path is not None
@@ -141,65 +132,67 @@ def preview(library: Library, category: str, key: str, folder: Path) -> dict:
     return result
 
 
+@lru_cache(maxsize=4)
+def _background(side: int, width: int, height: int) -> "np.ndarray":
+    import cv2
+    import numpy as np
+
+    k = width / 224
+    y, x = np.mgrid[:height, :width]
+    a = np.array([10, 16, 40] if not side else [48, 9, 47])
+    b = np.array([26, 132, 159] if not side else [196, 57, 60])
+    im = (a + (b - a) * (x / width * 0.52 + y / height * 0.48)[..., None]).astype("uint8")
+    thin = max(1, round(k))
+    for i in range(-100, 300, 19):
+        cv2.line(im, (round(i * k), height), (round((i + 58) * k), 0),
+                (38, 62, 100) if not side else (126, 42, 68), thin, cv2.LINE_AA)
+    cv2.putText(im, "02" if side else "01", (round(10 * k), round(91 * k)), cv2.FONT_HERSHEY_DUPLEX, 2.55 * k,
+               (246, 244, 211), round(4 * k), cv2.LINE_AA)
+    return im
+
+
+def _sample(side: int, frame: int, width: int, height: int) -> "np.ndarray":
+    """Draw one RGB uint8 frame of a repeatable scene with a moving shape. Each side has its own colors."""
+    import cv2
+    import numpy as np
+
+    im = _background(side, width, height).copy()
+    k = width / 224
+    cx = round((110 + 40 * np.sin(frame * 0.31)) * k)
+    cy = round((58 + 14 * np.cos(frame * 0.35)) * k)
+    thin = max(1, round(k))
+    tint = (255, 98, 39) if not side else (74, 235, 211)
+    cv2.circle(im, (cx, cy), round(34 * k), (9, 15, 30), -1, cv2.LINE_AA)
+    cv2.circle(im, (cx, cy), round(31 * k), tint, -1, cv2.LINE_AA)
+    cv2.circle(im, (cx + round(9 * k), cy - round(11 * k)), round(10 * k), (255, 255, 250), -1, cv2.LINE_AA)
+    for j in range(6):
+        row = round((92 + j * 4) * k)
+        cv2.line(im, (round(163 * k), row), (round(215 * k), row), (253, 247, 240), thin)
+    return im
+
+
 SAMPLE_FRAMES = 72  # Three seconds at 24 fps: long enough to see motion, quick to render.
+SAMPLE_SIZE = 320, 180
 
 
-def sample_source(compact: bool = False) -> tuple[list, int, float]:
-    """Return shared RGB uint8 frames, the cut frame and the fps of the built-in clip."""
-    from clipflow.picture.effects.preview import sample_rgb
-
+def sample_source() -> tuple[list, float]:
+    """Return shared RGB uint8 frames and the fps of the built-in clip, which cuts halfway."""
     half = SAMPLE_FRAMES // 2
-    size = (320, 180) if compact else ()
-    return [sample_rgb(int(i >= half), i, *size) for i in range(SAMPLE_FRAMES)], half, 24.0
+    return [_sample(int(i >= half), i, *SAMPLE_SIZE) for i in range(SAMPLE_FRAMES)], 24.0
 
 
-def _basic(key: str, source: list, cancelled: Optional[Callable[[], bool]] = None) -> list:
-    """Render the library example of one basic effect as RGB uint8 frames."""
+def motion(key: str, source: list, cancelled: Optional[Callable[[], bool]] = None) -> tuple[list, list]:
+    """Play the library example of a basic effect; returns plain and treated RGB uint8 frames of equal length."""
     from clipflow.picture.effects.basic import EXAMPLES
 
     draw = EXAMPLES[key.removeprefix("fx:")]
-    frames = []
+    treated = []
     for index, frame in enumerate(source):
         if cancelled and cancelled():
             raise InterruptedError("Preview cancelled.")
-        frames.append(draw(frame[..., ::-1].copy(), index)[..., ::-1].copy())
-    return frames
-
-
-class _FloatFrames:
-    """Expand only the frames the renderer reads, including slices for short effects."""
-
-    def __init__(self, frames: list):
-        self.frames = frames
-
-    def __len__(self):
-        return len(self.frames)
-
-    def __getitem__(self, index):
-        from clipflow.picture.effects.preview import rgba
-
-        if isinstance(index, slice):
-            return _FloatFrames(self.frames[index])
-        return rgba(self.frames[index])
-
-
-def motion(base: Path, key: str, source: list, cut: int, *, shot: bool = False,
-           cancelled: Optional[Callable[[], bool]] = None) -> tuple[list, list]:
-    """Render `key` over the preview clip; returns plain and treated RGB uint8 frames of equal length."""
-    from clipflow.picture.trials import visual_catalog as vfx
-
-    if key.startswith("fx:"):
-        return source, _basic(key, source, cancelled)
-    treated = list(source)
-    for index, image in vfx.motion(Workspace(base), key, _FloatFrames(source), cut, shot=shot):
-        if cancelled and cancelled():
-            raise InterruptedError("Preview cancelled.")
-        if 0 <= index < len(treated):
-            treated[index] = image
+        treated.append(draw(frame[..., ::-1].copy(), index)[..., ::-1].copy())
     return source, treated
 
-
-# Playback for every listed kind
 
 def overlay_motion(path: Path, source: list) -> tuple[list, list]:
     """Lay an overlay over the preview clip; returns plain and composited RGB uint8 frames.
@@ -253,7 +246,7 @@ def _overlay_frames(path: Path, count: int, width: int, height: int) -> list:
         if not frames:
             raise ValueError("This overlay video has no frames.")
         return frames
-    from clipflow.picture.overlays.assets import still
+    from clipflow.picture.overlays.files import still
 
     try:
         image = np.asarray(still(path))

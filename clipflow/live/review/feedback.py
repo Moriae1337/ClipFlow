@@ -8,85 +8,15 @@ from contextlib import closing
 from pathlib import Path
 from typing import Optional
 
-from clipflow.core.files import write_json_atomic
-from clipflow.live.edits.identity import revision_key
 from clipflow.live.edits.versions import session_files
 from clipflow.live.review.sketch import check
 
 DB = ".feedback.sqlite3"
 AGENT_STATES = ("in_progress", "addressed", "needs_review")
+_COLUMNS = "id, revision, frame, end_frame, seconds, end_seconds, text, status, reply, updated, version"
 
 
-def _navigation(data: dict, frames: int) -> dict:
-    """Map source positions for notes on linear project shots."""
-    try:
-        fps = data["fps"]
-        from clipflow.core.contracts.plan import EditPlan
-        from clipflow.picture.rendering.frame_timeline import timeline_video_parts
-
-        edit = EditPlan.model_validate(data["edit"])
-        parts, total = timeline_video_parts(edit, fps)
-        if total != frames:
-            return {}
-        segments, start = [], 0
-        for part in parts:
-            end = start + part.frame_count
-            if part.input_index is not None and not edit.transitions:
-                clip = edit.clips[part.input_index]
-                if clip.time_map is None:
-                    segments.append(dict(first=start, stop=end, source=clip.asset_path,
-                                         origin=clip.source_start, step=clip.speed / fps))
-            start = end
-        return dict(segments=segments, frames=total, fps=fps)
-    except (OSError, ValueError, LookupError, TypeError, AttributeError, ArithmeticError):
-        return {}
-
-
-def save_navigation(snapshot: Path, plan: dict, frames: int) -> None:
-    """Keep source links for review notes beside the snapshot."""
-    info = _navigation(plan, frames)
-    if info.get("segments"):
-        write_json_atomic(snapshot.parent / f".anchors-{revision_key(snapshot)}.json", info)
-
-
-def read_navigation(snapshot: Path) -> dict:
-    """Read the saved note anchors of a published version."""
-    key = revision_key(snapshot)
-    path = snapshot.parent / f".anchors-{key}.json"
-    try:
-        if path.is_file() and not path.is_symlink() and path.stat().st_size <= 16_777_216:
-            info = json.loads(path.read_text(encoding="utf8"))
-            if isinstance(info, dict) and info.get("segments"):
-                return {k: info[k] for k in ("segments", "frames", "fps")}
-    except (OSError, ValueError, KeyError):
-        pass
-    return {}
-
-
-def anchor(info, first, last):
-    """Map a point or inclusive range only when contained in a single linear shot."""
-    for shot in info.get("segments", []):
-        if shot["first"] <= first <= last < shot["stop"]:
-            start = shot["origin"] + (first - shot["first"]) * shot["step"]
-            return dict(source=shot["source"], start=start, end=start + (last - first) * shot["step"])
-
-
-def locate(info, mark):
-    """Suggest a target only for one unambiguous source match. Never rewrite the original."""
-    if not mark:
-        return None
-    matches = []
-    for shot in info.get("segments", []):
-        if shot["source"] != mark["source"] or shot["step"] <= 0:
-            continue
-        start, end = [shot["first"] + round((mark[key] - shot["origin"]) / shot["step"])
-                      for key in ("start", "end")]
-        if shot["first"] <= start <= end < shot["stop"]:
-            matches.append(dict(frame=start, end_frame=end))
-    return matches[0] if len(matches) == 1 else None
-
-
-def _open(folder):
+def _open(folder: Path) -> sqlite3.Connection:
     path = folder / DB
     if path.is_symlink():
         raise ValueError("Invalid feedback store")
@@ -95,7 +25,8 @@ def _open(folder):
     return db
 
 
-def add(folder, revision, text, first, last, seconds, end_seconds, info, *, session=None, sketch=None):
+def add(folder: Path, revision: str, text: str, first: int, last: int, seconds: float, end_seconds: float, *,
+        session: Optional[str] = None, sketch: Optional[dict] = None) -> str:
     """Add a user note to a revision of `session` (None: the agent's current one). Frames are zero-based and inclusive.
 
     Args:
@@ -110,18 +41,17 @@ def add(folder, revision, text, first, last, seconds, end_seconds, info, *, sess
     with closing(_open(folder)) as db, db:
         db.execute("""CREATE TABLE IF NOT EXISTS notes (
             id TEXT PRIMARY KEY, revision TEXT, frame INTEGER, end_frame INTEGER,
-            seconds REAL, end_seconds REAL, text TEXT, anchor TEXT,
+            seconds REAL, end_seconds REAL, text TEXT,
             status TEXT, reply TEXT, updated REAL, version INTEGER)""")
-        db.execute("INSERT INTO notes VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                   (key, revision, first, last, seconds, end_seconds, text.strip(),
-                    json.dumps(anchor(info, first, last)), "pending", "", time.time(), 1))
+        db.execute(f"INSERT INTO notes ({_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                   (key, revision, first, last, seconds, end_seconds, text.strip(), "pending", "", time.time(), 1))
         if sketch:
             db.execute("CREATE TABLE IF NOT EXISTS sketches (note TEXT PRIMARY KEY, drawing TEXT)")
             db.execute("INSERT INTO sketches VALUES (?,?)", (key, json.dumps(sketch)))
     return key
 
 
-def notes(folder, *, include_resolved=True, info=None, session=None):
+def notes(folder: Path, *, include_resolved: bool = True, session: Optional[str] = None) -> list[dict]:
     """Return notes from one session only (None: the agent's current one), including their original file names."""
     if not (folder / DB).is_file():
         return []
@@ -132,21 +62,18 @@ def notes(folder, *, include_resolved=True, info=None, session=None):
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='sketches'").fetchone():
             drawings = dict(db.execute("SELECT note, drawing FROM sketches").fetchall())
         # Creation order keeps offset pages stable while replies update notes.
-        for row in db.execute("SELECT * FROM notes ORDER BY rowid"):
+        for row in db.execute(f"SELECT {_COLUMNS} FROM notes ORDER BY rowid"):
             if row["revision"] not in files or (not include_resolved and row["status"] == "resolved"):
                 continue
             item = dict(row)
             item["video"] = files[row["revision"]].name
-            item["anchor"] = json.loads(item["anchor"])
             if item["id"] in drawings:
                 item["sketch"] = json.loads(drawings[item["id"]])
-            if info is not None:
-                item["suggestion"] = locate(info, item["anchor"])
             rows.append(item)
     return rows
 
 
-def states(folder) -> list[tuple[str, str]]:
+def states(folder: Path) -> list[tuple[str, str]]:
     """Return `(revision, status)` of every note in the folder, whichever session it belongs to."""
     if not (folder / DB).is_file():
         return []
@@ -154,7 +81,8 @@ def states(folder) -> list[tuple[str, str]]:
         return [(row["revision"], row["status"]) for row in db.execute("SELECT revision, status FROM notes")]
 
 
-def update(folder, key, version, status, reply=None, *, user=False, session=None):
+def update(folder: Path, key: str, version: Optional[int], status: Optional[str], reply: Optional[str] = None, *,
+           user: bool = False, session: Optional[str] = None) -> None:
     """Apply a version-checked decision. Only a viewer may resolve or reopen a note."""
     if user:
         if status not in ("resolved", "pending") or reply is not None:
@@ -189,33 +117,15 @@ def forget(folder: Path, revisions: list[str]) -> None:
 
 
 def answered(folder: Path, session: Optional[str] = None) -> dict[str, str]:
-    """Map each replied note to the revision that answered it, for the viewer only.
-
-    Replies logged before the answers table existed fall back to the newest later revision
-    published before the reply. A viewer's resolve moves `updated`, so those may stay unlinked.
-    """
+    """Map each replied note to the later revision that answered it, for the viewer only."""
     if not (folder / DB).is_file():
         return {}
     files = session_files(folder, session)
-    order = list(files)
-    result = {}
     with closing(_open(folder)) as db:
-        logged = {}
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='answers'").fetchone():
-            for row in db.execute("SELECT note, revision FROM answers WHERE status != 'in_progress' ORDER BY rowid"):
-                logged[row["note"]] = row["revision"]
-        for note in notes(folder, session=session):
-            if note["id"] in logged:
-                if logged[note["id"]] in files and logged[note["id"]] != note["revision"]:
-                    result[note["id"]] = logged[note["id"]]
-                continue
-            if note["status"] not in ("addressed", "needs_review") or not note["reply"]:
-                continue
-            later = order[order.index(note["revision"]) + 1:]
-            try:
-                fitting = [key for key in later if files[key].stat().st_mtime <= note["updated"]]
-            except OSError:
-                continue
-            if fitting:
-                result[note["id"]] = fitting[-1]
-    return result
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='answers'").fetchone():
+            return {}
+        rows = db.execute("SELECT note, answers.revision, notes.revision AS written FROM answers JOIN notes ON id = note "
+                          "WHERE answers.status != 'in_progress' ORDER BY answers.rowid")
+        latest = {row["note"]: row for row in rows}
+    return {key: row["revision"] for key, row in latest.items()
+            if row["revision"] in files and row["written"] in files and row["revision"] != row["written"]}
