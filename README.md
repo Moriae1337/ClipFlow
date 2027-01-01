@@ -1,7 +1,7 @@
 <h1 align="center">
   <img src=".github/assets/clipflow-header.svg" width="100%" alt="ClipFlow">
 </h1>
-<h3 align="center">Your AI agent can already edit video. Now let it cook.</h3>
+<h3 align="center">You bring the footage and the taste. Your agent does the editing.</h3>
 <p align="center">
   <a href="#get-started"><strong>Get started</strong></a> ·
   <a href="#what-to-ask-for">What to ask for</a> ·
