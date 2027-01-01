@@ -28,6 +28,7 @@ Paths are relative to this directory. Start with [the Python exports](__init__.p
 | Change how an edit gets its size, rate and quality | `agent/project.py` |
 | Offer or start the Live window | `agent/live_launch.py`, `agent/mcp/workflow.py` |
 | Route MCP calls or change agent guidance | `agent/mcp/routes.py`, `agent/mcp/advice.py` |
+| Prepare a video folder and connect an agent with `clipflow setup` | `agent/project_setup.py`, `setup/installer.py` |
 | Find connected agents, install project skills or change agent memory | `setup/agents.py`, `setup/agent_memory.py` |
 | Change the size and rate picker in Live | `live/window/player/controls.py`, `live/edits/edit_format.py` |
 | Read video metadata or inspect color | `picture/rendering/stream_info.py`, `picture/rendering/color.py` |

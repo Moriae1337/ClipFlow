@@ -1,4 +1,4 @@
-"""Register the Windows bundle without replacing user-managed MCP servers."""
+"""Register ClipFlow with MCP clients without replacing user-managed servers."""
 
 import json
 import logging
@@ -63,6 +63,19 @@ def _edit(path: Path, entry: dict, remove: bool) -> bool:
                 raise ValueError("Config changed during installation")
             os.replace(staged, path)
     return True
+
+
+def add_server(path: Path, server: Path, workspace: Path) -> bool:
+    """Add the `clipflow` server to one client's configuration file.
+
+    Returns:
+        Whether it was added. A ClipFlow server that is already there stays.
+
+    Raises:
+        OSError: The file could not be read or written.
+        ValueError: The file is a link or malformed.
+    """
+    return _edit(path, {"command": str(server), "args": ["--workspace", str(workspace)]}, remove=False)
 
 
 def configure(server: Path, workspace: Path, remove: bool) -> int:

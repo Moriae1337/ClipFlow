@@ -23,11 +23,16 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(
         dest="command",
         help="Available commands",
-        metavar="{live,doctor,vfx-trust}",
+        metavar="{setup,live,doctor,vfx-trust}",
         parser_class=cast(
             type[argparse.ArgumentParser], partial(argparse.ArgumentParser, allow_abbrev=False)
         ),
     )
+
+    prepare = subparsers.add_parser("setup", help="Prepare a folder of footage and connect an agent to it.")
+    prepare.add_argument("folder", type=Path)
+    prepare.add_argument("--agent", required=True, choices=("claude", "codex", "gemini", "antigravity"))
+    prepare.add_argument("--data", type=Path, help="Shared folder for models and the Library, ~/ClipFlowData by default")
 
     live = subparsers.add_parser("live", help="Watch and compare the versions of an edit.")
     live.add_argument("video", nargs="?", type=Path, help="Open a local video as V0.")
@@ -47,10 +52,10 @@ def build_parser() -> argparse.ArgumentParser:
     vfx.add_argument("--workspace", type=Path, default=Path.cwd())
 
     # Internal commands used by frozen desktop builds instead of `python -m` or `python -c`.
-    setup = subparsers.add_parser("setup-mcp")
-    setup.add_argument("--server", type=Path, required=True)
-    setup.add_argument("--workspace", type=Path, required=True)
-    setup.add_argument("--remove", action="store_true")
+    register = subparsers.add_parser("setup-mcp")
+    register.add_argument("--server", type=Path, required=True)
+    register.add_argument("--workspace", type=Path, required=True)
+    register.add_argument("--remove", action="store_true")
     download = subparsers.add_parser("download-model")
     download.add_argument("profile")
     worker = subparsers.add_parser("sfx-worker")
@@ -114,15 +119,50 @@ def _doctor(args: argparse.Namespace) -> int:
     return 0 if result["ok"] else 1
 
 
+def _setup(args: argparse.Namespace) -> int:
+    """Prepare a video folder step by step and stop at the first problem."""
+    import asyncio
+
+    from clipflow.agent import project_setup
+
+    step = "Video folder"
+    try:
+        root = project_setup.check_folder(args.folder)
+        print(f"ok  {step}: {root}", flush=True)
+        step = "Shared folder"
+        print(f"ok  {step}: {project_setup.shared_folder(args.data) or 'kept your models folder'}", flush=True)
+        step = "MCP server"  # Its first start also adds the skills and instructions.
+        report = asyncio.run(_diagnose(argparse.Namespace(workspace=root, video=None, full=False, require_model=[])))
+        if not report["ok"]:
+            missing = [name for name, found in report["context"]["executables"].items() if not found]
+            raise ValueError(f"Install {', '.join(missing)} first." if missing else "Run `clipflow doctor` for details.")
+        print(f"ok  {step}", flush=True)
+        step = "Python for scripts"
+        print(f"ok  {step}: saved in {project_setup.remember_python(root, args.agent).name}", flush=True)
+        step = "Test video"
+        project_setup.render_check(root)
+        print(f"ok  {step}", flush=True)
+        step = "Connection"
+        print(f"ok  {step}: {project_setup.connect(root, args.agent)}", flush=True)
+    except Exception as exc:
+        while causes := getattr(exc, "exceptions", None):
+            exc = causes[0]
+        print(f"FAILED  {step}: {exc or type(exc).__name__}", file=sys.stderr)
+        return 1
+    print("Done. Start a new agent session in the video folder to use ClipFlow.")
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     """Parse a command and dispatch to its owning command family.
 
     Returns:
         Command exit status, or zero after showing help without a command.
     """
-    # A redirected Windows stream may use a code page that cannot hold the installation path.
-    if getattr(sys, "frozen", False) and isinstance(sys.stdout, io.TextIOWrapper):
-        sys.stdout.reconfigure(encoding="utf-8")
+    # A redirected Windows stream may use a code page that cannot hold the user's paths.
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -146,6 +186,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     settings.apply()
     if args.command == "doctor":
         return _doctor(args)
+    if args.command == "setup":
+        return _setup(args)
     # The player reads keys on demand in Settings. A slow credential store must not delay playback.
     if args.command != "live":
         api_keys.refresh()
