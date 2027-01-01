@@ -113,8 +113,8 @@ def move_codex_server(path: Path, server: Path, workspace: Path) -> bool:
     if table:
         block = table[0]
         for key, value in values.items():
-            line = f"{key} = {json.dumps(value, ensure_ascii=False)}"
-            block = re.sub(rf"^{key}\s*=\s*(\[[^\]]*\]|[^\r\n]*)", lambda _, line=line: line, block, flags=re.M)
+            line = f"{key} = {json.dumps(value, ensure_ascii=False)}".replace("\\", r"\\")  # Escaped for re.sub.
+            block = re.sub(rf"^{key}\s*=\s*(\[[^\]]*\]|[^\r\n]*)", line, block, flags=re.M)
         updated = text[:table.start()] + block + text[table.end():]
     if tomllib.loads(updated) != data:
         raise ValueError(f"Set the command and --workspace of clipflow in {path} by hand.")
