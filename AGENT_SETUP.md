@@ -46,5 +46,17 @@ their own file names:
 
 > Use ClipFlow to turn clip1.mp4 and clip2.mp4 into a 10 second teaser with music.mp3. Show it in Live.
 
-Masks, slow motion, captions, animated titles and 3D need a download. Get one only when a request needs it.
-[AGENT_EXTRAS.md](AGENT_EXTRAS.md) has the commands, updates and fixes for common problems.
+## Later
+
+Run these in the ClipFlow folder, and tell the user the size before a download.
+
+- **Models:** `uv run --no-sync clipflow download-model NAME`, where `NAME` is `sam` (masks, 214 MB), `rife` (slow motion, 11 MB),
+  `bandit` (split voice and music, 139 MB) or `clap` (find sounds by description, 621 MB).
+- **Captions:** `uv sync --locked --extra whisper`, then `download-model whisper` (about 1.6 GB).
+- **Animated titles:** HyperFrames with Node.js 22.19 or newer. Save both paths as `CLIPFLOW_NODE_EXE` and `CLIPFLOW_HYPERFRAMES_CLI`
+  in Live under **Settings**.
+- **3D:** [Blender](https://www.blender.org/download/). Save an unusual location as `CLIPFLOW_BLENDER_EXE`.
+- **API keys:** the user adds them in Live under **Settings → Services**.
+- **Update:** close Live and all agent sessions, then run `git pull` and `uv sync --locked`. Add `--extra whisper` or captions stop working.
+- **Something is wrong:** run `uv run --no-sync clipflow doctor --workspace "VIDEO_FOLDER" --full`. If the tools are missing or work
+  in the wrong folder, repeat step 3 and start a new session.

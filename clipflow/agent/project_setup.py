@@ -3,7 +3,6 @@
 import shutil
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +13,7 @@ from clipflow.core.files import StagingDirectory
 from clipflow.picture.effects import basic
 from clipflow.setup import settings
 from clipflow.setup.agents import SOURCE, codex_config
-from clipflow.setup.installer import add_server
+from clipflow.setup.installer import add_server, move_codex_server
 
 # The instructions each agent reads in a project, and its own list of servers there.
 INSTRUCTIONS = dict(claude="CLAUDE.md", codex="AGENTS.md", gemini="GEMINI.md", antigravity="GEMINI.md")
@@ -79,19 +78,20 @@ def connect(root: Path, agent: str) -> str:
     server = python.with_name("clipflow-mcp" + python.suffix)
     if not server.is_file():
         raise FileNotFoundError(f"{server} is missing. Run `uv sync --locked` again.")
-    program = shutil.which(agent) if agent in ("claude", "codex") else None
-    if program:
+    if agent == "claude" and (program := shutil.which("claude")):
         command = [program, "mcp", "add", "clipflow", "--", str(server), "--workspace", str(root)]
         done = processes.run(command, cwd=root, stdin=subprocess.DEVNULL, capture_output=True,
                              encoding="utf-8", errors="replace", timeout=60)
         if done.returncode and "already exists" not in done.stdout + done.stderr:
             raise OSError((done.stderr or done.stdout).strip()[-300:])
-        return f"{agent} mcp"
-    path = codex_config() if agent == "codex" else root / PROJECT_SERVERS[agent]
-    if not add_server(path, server, root) and agent == "codex":
-        entry = tomllib.loads(path.read_text(encoding="utf-8-sig"))["mcp_servers"].get("clipflow", {})
-        if str(root) not in entry.get("args", []):
-            raise ValueError(f"{path} connects ClipFlow to another folder. Set its --workspace to {root}.")
+        return "claude mcp"
+    if agent == "codex":
+        path = codex_config()
+        if not move_codex_server(path, server, root) and not add_server(path, server, root):
+            raise ValueError(f"{path} has ClipFlow under another name. Rename that entry to clipflow.")
+        return str(path)
+    path = root / PROJECT_SERVERS[agent]
+    add_server(path, server, root)
     return str(path)
 
 

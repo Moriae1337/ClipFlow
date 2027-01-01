@@ -81,15 +81,15 @@ Rendering and downloaded models run on your computer. Your agent may send frames
 **Something not working?** Tell your agent:
 
 ```text
-ClipFlow is not working. Use the "Fix a problem" section of this guide:
-https://raw.githubusercontent.com/Moriae1337/ClipFlow/main/AGENT_EXTRAS.md
+ClipFlow is not working. Use the "Later" section of this guide:
+https://raw.githubusercontent.com/Moriae1337/ClipFlow/main/AGENT_SETUP.md
 ```
 
 ## For developers
 
 ClipFlow adds an editing layer to coding agents. Agents prepare media and collect feedback through four MCP tools, then assemble the cut in a Python script you can inspect, rerun and change.
 
-To install it by hand, follow [AGENT_SETUP.md](AGENT_SETUP.md). [AGENT_EXTRAS.md](AGENT_EXTRAS.md) covers models, titles, 3D and updates.
+To install it by hand, follow [AGENT_SETUP.md](AGENT_SETUP.md).
 
 <details>
 <summary><strong>MCP tools</strong></summary>

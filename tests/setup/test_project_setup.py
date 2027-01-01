@@ -46,14 +46,29 @@ def test_project_connection_keeps_other_servers(home: Path, agent: str, name: st
     }
 
 
-def test_codex_file_for_another_folder_is_reported(home: Path) -> None:
-    root, other = home / "video Ї", home / "second"
+def test_codex_entry_moves_and_keeps_its_other_settings(home: Path) -> None:
+    root, path = home / "video Ї", home / "codex/config.toml"
     project_setup.connect(root, "codex")
+    path.write_text('# mine\n[mcp_servers.clipflow]\ntool_timeout_sec = 2400\ncommand = "old"\nargs = [\n  "--workspace", "x",\n]\n'
+                    'cwd = "x"\n\n[mcp_servers.clipflow.env]\nA = "1"\n\n[mcp_servers.other]\ncommand = "b"\n', encoding="utf8")
     project_setup.connect(root, "codex")
-    with pytest.raises(ValueError, match="another folder"):
-        project_setup.connect(other, "codex")
-    servers = tomllib.loads((home / "codex/config.toml").read_text("utf8"))["mcp_servers"]
-    assert servers["clipflow"]["args"] == ["--workspace", str(root)]
+    text = path.read_text("utf8")
+    assert text.startswith("# mine\n")
+    assert tomllib.loads(text)["mcp_servers"] == {
+        "clipflow": {"tool_timeout_sec": 2400, "command": str(home / "ClipFlow Ї/clipflow-mcp.exe"),
+                     "args": ["--workspace", str(root)], "cwd": str(root), "env": {"A": "1"}},
+        "other": {"command": "b"},
+    }
+
+
+def test_codex_entry_that_cannot_move_is_reported(home: Path) -> None:
+    path = home / "codex/config.toml"
+    path.parent.mkdir()
+    for text in ('[mcp_servers]\nclipflow = {command = "a"}\n', '[mcp_servers.dev]\ncommand = "clipflow-mcp"\n'):
+        path.write_text(text)
+        with pytest.raises(ValueError, match="config.toml"):
+            project_setup.connect(home / "video Ї", "codex")
+        assert path.read_text() == text
 
 
 @pytest.mark.parametrize(("code", "text", "fails"), [(0, "", False), (1, "clipflow already exists", False), (1, "denied", True)])
