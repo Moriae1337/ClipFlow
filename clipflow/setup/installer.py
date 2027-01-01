@@ -1,8 +1,9 @@
-"""Register the Windows bundle without replacing user-managed MCP servers."""
+"""Register ClipFlow with MCP clients without replacing user-managed servers."""
 
 import json
 import logging
 import os
+import re
 import tomllib
 from pathlib import Path
 
@@ -50,7 +51,12 @@ def _edit(path: Path, entry: dict, remove: bool) -> bool:
             raise ValueError("Unsupported TOML layout")
     else:
         updated = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    _write(path, original, updated)
+    return True
 
+
+def _write(path: Path, original: bytes | None, updated: str) -> None:
+    """Replace a configuration file unless another program changed it since `original` was read."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with StagingDirectory(dir=path.parent) as folder:
         staged = Path(folder) / path.name
@@ -62,6 +68,57 @@ def _edit(path: Path, entry: dict, remove: bool) -> bool:
             if path.read_bytes() != original:
                 raise ValueError("Config changed during installation")
             os.replace(staged, path)
+
+
+def add_server(path: Path, server: Path, workspace: Path) -> bool:
+    """Add the `clipflow` server to one client's configuration file.
+
+    Returns:
+        Whether it was added. A ClipFlow server that is already there stays.
+
+    Raises:
+        OSError: The file could not be read or written.
+        ValueError: The file is a link or malformed.
+    """
+    return _edit(path, {"command": str(server), "args": ["--workspace", str(workspace)]}, remove=False)
+
+
+def move_codex_server(path: Path, server: Path, workspace: Path) -> bool:
+    """Point Codex's `clipflow` entry at another folder and keep its other settings, such as timeouts.
+
+    Returns:
+        Whether Codex had such an entry.
+
+    Raises:
+        OSError: The file could not be read or written.
+        ValueError: The file is a link, is malformed or writes the entry in an unusual form.
+    """
+    if path.is_symlink():
+        raise ValueError(f"{path} is a link.")
+    if not path.exists():
+        return False
+    original = path.read_bytes()
+    text = original.decode("utf-8-sig")
+    data = tomllib.loads(text)
+    entry = data.get("mcp_servers", {}).get("clipflow")
+    if entry is None:
+        return False
+    values: dict[str, str | list[str]] = {"command": str(server), "args": ["--workspace", str(workspace)]}
+    if "cwd" in entry:
+        values["cwd"] = str(workspace)
+    entry.update(values)
+
+    table = re.search(r"^\[mcp_servers\.clipflow\][^\n]*\n.*?(?=^\[|\Z)", text, re.M | re.S)
+    updated = text
+    if table:
+        block = table[0]
+        for key, value in values.items():
+            line = f"{key} = {json.dumps(value, ensure_ascii=False)}".replace("\\", r"\\")  # Escaped for re.sub.
+            block = re.sub(rf"^{key}\s*=\s*(\[[^\]]*\]|[^\r\n]*)", line, block, flags=re.M)
+        updated = text[:table.start()] + block + text[table.end():]
+    if tomllib.loads(updated) != data:
+        raise ValueError(f"Set the command and --workspace of clipflow in {path} by hand.")
+    _write(path, original, updated)
     return True
 
 

@@ -49,6 +49,27 @@ def test_catalog_through_stdio(tmp_path):
     asyncio.run(run())
 
 
+def test_installed_app_starts_the_server_program_beside_it(tmp_path, monkeypatch):
+    started = []
+
+    def connect(server, errlog):
+        started.append(server)
+        raise ConnectionError
+
+    monkeypatch.setattr("mcp.client.stdio.stdio_client", connect)
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr("sys.executable", str(tmp_path / "clipflow.exe"))
+
+    async def run():
+        async with editing_session(tmp_path):
+            pass
+
+    with pytest.raises(ConnectionError):
+        asyncio.run(run())
+    assert started[0].command == str(tmp_path / "clipflow-mcp.exe")
+    assert started[0].args == ["--workspace", str(tmp_path)]
+
+
 def dispatch(server, tool, action, **options):
     return report(server, tool, action=action, options=options)
 
